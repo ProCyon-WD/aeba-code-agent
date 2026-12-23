@@ -1,0 +1,10 @@
+/.local-build/
+/target/
+**/.env
+**/.env.local
+**/.env.*.local
+**/__pycache__/
+**/.DS_Store
+# Generated locally for the ACP loopback HTTPS integration tests.
+/AgentCore/apps/server/tests/fixtures/acp-model/
+/AgentCore/apps/server/tests/fixtures/.acp-tmp-*/
