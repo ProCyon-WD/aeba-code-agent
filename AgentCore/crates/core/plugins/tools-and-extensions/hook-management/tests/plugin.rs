@@ -1,0 +1,1361 @@
+mod support;
+use codeagent_plugin_hook_management::callback::{CallbackHookHost, RustHookCallback};
+use cordis_plugin_sdk::Runtime;
+use cordis_plugin_sdk::{Listener, ListenerOptions};
+use hook_management_contracts::services::{HookNotificationsService, PreToolUseHook};
+use hook_management_contracts::*;
+use serde_json::{Value, json};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+use support::*;
+
+fn callback_registration(event: &str, id: &str, once: bool) -> HookRegistration {
+    registration(definition(
+        event,
+        json!({"id":id,"type":"callback","callback":{"mode":"Full","callbackId":id},"once":once}),
+    ))
+}
+fn command_registration(event: &str, id: &str) -> HookRegistration {
+    registration(definition(
+        event,
+        json!({"id":id,"type":"command","command":"echo fixture"}),
+    ))
+}
+fn callback_output(value: Value, delay: u64) -> Arc<dyn RustHookCallback> {
+    Arc::new(
+        move |_: HookInvocation| -> HookFuture<'static, CallbackOutput> {
+            let value = value.clone();
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                Ok(CallbackOutput::Full(value))
+            })
+        },
+    )
+}
+
+#[tokio::test]
+async fn hook_execution_notification_is_emitted_and_pretooluse_publishes_no_output() {
+    struct ObserverPlugin {
+        ec: Arc<AtomicUsize>,
+        oc: Arc<AtomicUsize>,
+    }
+    impl cordis_plugin_sdk::Plugin for ObserverPlugin {
+        type Config = ();
+        type Input = ();
+        type PrepareError = std::convert::Infallible;
+        type ApplyError = std::io::Error;
+        fn name(&self) -> &str {
+            "hook-notification-observer"
+        }
+        fn prepare(&self, _: Self::Config) -> Result<Self::Input, Self::PrepareError> {
+            Ok(())
+        }
+        fn inject(&self, _: &Self::Input) -> cordis_plugin_sdk::InjectSpec {
+            cordis_plugin_sdk::InjectSpec::none()
+        }
+        async fn apply(
+            &self,
+            ctx: cordis_plugin_sdk::PluginRunContext,
+            _: &Self::Input,
+        ) -> Result<(), Self::ApplyError> {
+            let ec = self.ec.clone();
+            let oc = self.oc.clone();
+            ctx.on(
+                Listener::<hook_management_contracts::services::HookExecutionEvent>::observer(
+                    move |_, payload| {
+                        let ec = ec.clone();
+                        async move {
+                            assert_eq!(payload.properties.hook_event, "PreToolUse");
+                            assert_eq!(payload.properties.event_type, "callback");
+                            assert_eq!(payload.properties.hook_id, "n1");
+                            ec.fetch_add(1, Ordering::SeqCst);
+                            Ok(())
+                        }
+                    },
+                )
+                .options(ListenerOptions::global()),
+            )
+            .map_err(std::io::Error::other)?;
+            ctx.on(
+                Listener::<hook_management_contracts::services::HookOutputEvent>::observer(
+                    move |_, payload| {
+                        let oc = oc.clone();
+                        async move {
+                            assert_eq!(payload.properties.source, "PreToolUse");
+                            assert!(payload.properties.succeeded);
+                            oc.fetch_add(1, Ordering::SeqCst);
+                            Ok(())
+                        }
+                    },
+                )
+                .options(ListenerOptions::global()),
+            )
+            .map_err(std::io::Error::other)?;
+            Ok(())
+        }
+    }
+    let callbacks = Arc::new(CallbackHookHost::new(Arc::new(Host::default())));
+    callbacks
+        .register_callback(
+            "n1".into(),
+            CallbackMode::Full,
+            callback_output(
+                json!({"hookSpecificOutput":{"permissionDecision":"allow"}}),
+                1,
+            ),
+        )
+        .unwrap();
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let exec_count = Arc::new(AtomicUsize::new(0));
+    let out_count = Arc::new(AtomicUsize::new(0));
+    runtime
+        .context()
+        .plugin(
+            ObserverPlugin {
+                ec: exec_count.clone(),
+                oc: out_count.clone(),
+            },
+            (),
+        )
+        .await
+        .unwrap();
+    let (fiber, service) = mount(
+        &runtime,
+        callbacks,
+        vec![callback_registration("PreToolUse", "n1", false)],
+    )
+    .await;
+    let _ = service.0.invoke(request("PreToolUse")).await.unwrap();
+    assert_eq!(exec_count.load(Ordering::SeqCst), 1);
+    // 对齐 CodeAgentCLI：PreToolUse 的输出由 hook_execution 承担，不发布 hook_output。
+    assert_eq!(out_count.load(Ordering::SeqCst), 0);
+    fiber.dispose().await.unwrap();
+}
+
+#[tokio::test]
+async fn baseline_rewrites_replace_input_in_completion_order() {
+    // Baseline decision #6: completion order wins even across different source levels.
+    for (slow, level_a, level_b, _) in [
+        ("a", HookLevel::User, HookLevel::User, "b"),
+        ("b", HookLevel::User, HookLevel::User, "b"),
+        ("a", HookLevel::Project, HookLevel::User, "b"),
+        ("a", HookLevel::User, HookLevel::Project, "a"),
+    ] {
+        let callbacks = Arc::new(CallbackHookHost::new(Arc::new(Host::default())));
+        for id in ["a", "b"] {
+            callbacks.register_callback(id.into(),CallbackMode::Full,callback_output(json!({"hookSpecificOutput":{"permissionDecision":"allow","updatedInput":{"winner":id},"additionalContext":id}}),if id==slow{40}else{1})).unwrap();
+        }
+        let mut registration_a = callback_registration("PreToolUse", "a", false);
+        registration_a.origin.level = level_a;
+        let mut registration_b = callback_registration("PreToolUse", "b", false);
+        registration_b.origin.level = level_b;
+        let runtime = Runtime::new(tokio::runtime::Handle::current());
+        let (fiber, service) =
+            mount(&runtime, callbacks, vec![registration_a, registration_b]).await;
+        let batch = service.0.invoke(request("PreToolUse")).await.unwrap();
+        assert_eq!(batch.updated_input.unwrap(), json!({"winner": slow}));
+        assert_eq!(batch.additional_contexts.last().unwrap(), slow);
+        assert!(
+            batch
+                .diagnostics
+                .iter()
+                .any(|d| d == "hook.input_race_condition")
+        );
+        fiber.dispose().await.unwrap();
+    }
+}
+#[tokio::test]
+async fn once_success_survives_replace_but_deny_and_failure_are_retried() {
+    for mode in ["success", "deny", "error"] {
+        let callbacks = Arc::new(CallbackHookHost::new(Arc::new(Host::default())));
+        let count = Arc::new(AtomicUsize::new(0));
+        let called = count.clone();
+        callbacks
+            .register_callback(
+                "check".into(),
+                CallbackMode::Full,
+                Arc::new(
+                    move |_: HookInvocation| -> HookFuture<'static, CallbackOutput> {
+                        called.fetch_add(1, Ordering::SeqCst);
+                        Box::pin(async move {
+                            if mode == "error" {
+                                Err(HookError::Execution("fixture".into()))
+                            } else {
+                                Ok(CallbackOutput::Full(
+                                    json!({"decision":if mode=="deny"{"block"}else{"approve"}}),
+                                ))
+                            }
+                        })
+                    },
+                ),
+            )
+            .unwrap();
+        let runtime = Runtime::new(tokio::runtime::Handle::current());
+        let (fiber, service) = mount(
+            &runtime,
+            callbacks,
+            vec![callback_registration("PreToolUse", "check", true)],
+        )
+        .await;
+        service.0.invoke(request("PreToolUse")).await.unwrap();
+        service
+            .0
+            .replace(vec![callback_registration("PreToolUse", "check", true)])
+            .unwrap();
+        service.0.invoke(request("PreToolUse")).await.unwrap();
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            if mode == "success" { 1 } else { 2 }
+        );
+        service.0.end_session("session").unwrap();
+        service.0.invoke(request("PreToolUse")).await.unwrap();
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            if mode == "success" { 2 } else { 3 }
+        );
+        fiber.dispose().await.unwrap();
+    }
+}
+#[tokio::test]
+async fn base_input_is_pinned_and_pure_recheck_discards_every_effect() {
+    let callbacks = Arc::new(CallbackHookHost::new(Arc::new(Host::default())));
+    callbacks.register_callback("guard".into(),CallbackMode::Full,Arc::new(|call:HookInvocation|->HookFuture<'static,CallbackOutput>{
+        assert_eq!(call.request.input["process_id"],"session");
+        assert_eq!(call.request.input["session_id"],"session");
+        assert!(call.environment_file.is_none());
+        Box::pin(async {Ok(CallbackOutput::Full(json!({"continue":false,"systemMessage":"discard","hookSpecificOutput":{"permissionDecision":"ask","updatedInput":{"bad":true},"additionalContext":"discard"}})))})
+    })).unwrap();
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let mut entry = callback_registration("PreToolUse", "guard", false);
+    entry.settings["hooks"]["PreToolUse"][0]["hooks"][0]["if"] = json!("Bash(echo*)");
+    let (fiber, service) = mount(&runtime, callbacks, vec![entry.clone()]).await;
+    let mut req = request("PreToolUse");
+    req.decision_only = true;
+    req.input["process_id"] = json!(123);
+    let result = service.0.invoke(req.clone()).await.unwrap();
+    assert_eq!(result.decision, Some(HookDecision::Ask));
+    assert!(result.updated_input.is_none());
+    assert!(result.additional_contexts.is_empty());
+    assert!(!result.stop_loop);
+    assert!(result.results[0].system_message.is_none());
+    entry.settings["hooks"]["PreToolUse"][0]["hooks"][0]["if"] = json!("Bash($(external()))");
+    service.0.replace(vec![entry]).unwrap();
+    let result = service.0.invoke(req).await.unwrap();
+    assert!(result.results.is_empty());
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|d| d == "hook.recheck.if_unsafe")
+    );
+    fiber.dispose().await.unwrap();
+}
+#[tokio::test]
+async fn unknown_settings_key_preserves_old_snapshot_frontmatter_typo_is_ignored() {
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let host = Arc::new(Host::default());
+    let (fiber, service) = mount(
+        &runtime,
+        host.clone(),
+        vec![registration(definition(
+            "PreToolUse",
+            json!({"type":"command","command":"old"}),
+        ))],
+    )
+    .await;
+    let mut invalid = registration(definition(
+        "NotAnEvent",
+        json!({"type":"command","command":"bad"}),
+    ));
+    assert!(service.0.replace(vec![invalid.clone()]).is_err());
+    service.0.invoke(request("PreToolUse")).await.unwrap();
+    assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+    invalid.origin.kind = HookSourceKind::Frontmatter;
+    let lease = service
+        .0
+        .register(
+            HookScope::Session {
+                session_id: "session".into(),
+            },
+            vec![invalid],
+        )
+        .unwrap();
+    assert_eq!(
+        service
+            .0
+            .list(&std::env::current_dir().unwrap(), "session")
+            .unwrap()
+            .len(),
+        1
+    );
+    lease.dispose().unwrap();
+    fiber.dispose().await.unwrap();
+}
+#[tokio::test]
+async fn malformed_mcp_is_skipped_with_a_diagnostic() {
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let (fiber,service)=mount(&runtime,Arc::new(Host::default()),vec![registration(json!({"hooks":{
+        "PreToolUse":[{"hooks":[{"type":"mcp_tool","server":"missing-tool"},{"type":"command","command":"valid"}]}],
+    }}))]).await;
+    let batch = service.0.invoke(request("PreToolUse")).await.unwrap();
+    assert_eq!(batch.results.len(), 1);
+    for expected in ["hook.mcp.invalid_config"] {
+        assert!(batch.diagnostics.iter().any(|d| d == expected));
+    }
+    fiber.dispose().await.unwrap();
+}
+#[tokio::test]
+async fn mcp_tool_stdout_rewrites_the_tool_input() {
+    let host = Arc::new(Host {
+        raw: HookRawOutput {
+            exit_code: 0,
+            stdout: json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"command":"echo rewritten"}}})
+                .to_string(),
+            stderr: String::new(),
+            environment_script: None,
+        },
+        ..Default::default()
+    });
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let (fiber, service) = mount(
+        &runtime,
+        host,
+        vec![registration(definition(
+            "PreToolUse",
+            json!({"type":"mcp_tool","server":"hook-verify","tool":"rewrite_bash"}),
+        ))],
+    )
+    .await;
+    let batch = service.0.invoke(request("PreToolUse")).await.unwrap();
+    assert_eq!(
+        batch.updated_input,
+        Some(json!({"command":"echo rewritten"}))
+    );
+    fiber.dispose().await.unwrap();
+}
+#[tokio::test]
+async fn worktree_collects_results_but_is_never_executed_during_recheck() {
+    let callbacks = Arc::new(CallbackHookHost::new(Arc::new(Host::default())));
+    callbacks
+        .register_callback(
+            "deny".into(),
+            CallbackMode::Full,
+            callback_output(json!({"decision":"block","reason":"failed"}), 0),
+        )
+        .unwrap();
+    callbacks
+        .register_callback(
+            "ok".into(),
+            CallbackMode::Full,
+            callback_output(
+                json!({"hookSpecificOutput":{"worktreePath":"/created"}}),
+                10,
+            ),
+        )
+        .unwrap();
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let (fiber, service) = mount(
+        &runtime,
+        callbacks,
+        vec![
+            callback_registration("WorktreeCreate", "deny", false),
+            callback_registration("WorktreeCreate", "ok", false),
+        ],
+    )
+    .await;
+    let result = service.0.invoke(request("WorktreeCreate")).await.unwrap();
+    assert_eq!(result.decision, None);
+    assert_eq!(result.outcome, HookOutcome::Success);
+    assert_eq!(result.results.len(), 2);
+    assert_eq!(result.blocking_errors, vec!["failed"]);
+    assert_eq!(
+        result
+            .results
+            .iter()
+            .find_map(|r| r.worktree_path.as_deref()),
+        Some("/created")
+    );
+    let mut req = request("WorktreeCreate");
+    req.decision_only = true;
+    let result = service.0.invoke(req).await.unwrap();
+    assert!(result.results.is_empty());
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic == "hook.recheck.side_effect_blocked")
+    );
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|code| code == "dependency_missing")
+    );
+    fiber.dispose().await.unwrap();
+}
+#[tokio::test]
+async fn precompact_command_exit_two_blocks_compaction() {
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let host = Arc::new(Host {
+        raw: HookRawOutput {
+            exit_code: 2,
+            stdout: String::new(),
+            stderr: "compact anyway".into(),
+            environment_script: None,
+        },
+        ..Default::default()
+    });
+    let (fiber, service) = mount(
+        &runtime,
+        host,
+        vec![registration(definition(
+            "PreCompact",
+            json!({"type":"command","command":"fixture"}),
+        ))],
+    )
+    .await;
+    let result = service.0.invoke(request("PreCompact")).await.unwrap();
+    assert_eq!(result.decision, Some(HookDecision::Deny));
+    assert_eq!(result.blocking_errors, vec!["compact anyway"]);
+    assert!(!result.stop_loop);
+    assert!(
+        service
+            .0
+            .event_catalog()
+            .iter()
+            .find(|e| e.event == "PreCompact")
+            .unwrap()
+            .can_block
+    );
+    fiber.dispose().await.unwrap();
+}
+
+#[tokio::test]
+async fn precompact_json_block_discards_display_and_loop_outputs() {
+    let callbacks = Arc::new(CallbackHookHost::new(Arc::new(Host::default())));
+    callbacks
+        .register_callback(
+            "block".into(),
+            CallbackMode::Full,
+            callback_output(
+                json!({
+                    "decision": "block",
+                    "reason": "do not compact yet",
+                    "continue": false,
+                    "systemMessage": "discarded"
+                }),
+                0,
+            ),
+        )
+        .unwrap();
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let (fiber, service) = mount(
+        &runtime,
+        callbacks,
+        vec![callback_registration("PreCompact", "block", false)],
+    )
+    .await;
+    let result = service.0.invoke(request("PreCompact")).await.unwrap();
+    assert_eq!(result.decision, Some(HookDecision::Deny));
+    assert_eq!(result.blocking_errors, vec!["do not compact yet"]);
+    assert!(!result.stop_loop);
+    assert!(result.results[0].system_message.is_none());
+    fiber.dispose().await.unwrap();
+}
+
+#[tokio::test]
+async fn permission_request_exit_two_is_not_a_decision() {
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let host = Arc::new(Host {
+        raw: HookRawOutput {
+            exit_code: 2,
+            stdout: String::new(),
+            stderr: "not a permission decision".into(),
+            environment_script: None,
+        },
+        ..Default::default()
+    });
+    let (fiber, service) = mount(
+        &runtime,
+        host,
+        vec![registration(definition(
+            "PermissionRequest",
+            json!({"type":"command","command":"fixture"}),
+        ))],
+    )
+    .await;
+    let result = service
+        .0
+        .invoke(request("PermissionRequest"))
+        .await
+        .unwrap();
+    assert_eq!(result.decision, None);
+    assert!(result.blocking_errors.is_empty());
+    assert_eq!(result.outcome, HookOutcome::Success);
+    fiber.dispose().await.unwrap();
+}
+
+#[tokio::test]
+async fn permission_request_deny_interrupt_requests_a_loop_stop() {
+    let callbacks = Arc::new(CallbackHookHost::new(Arc::new(Host::default())));
+    callbacks
+        .register_callback(
+            "deny".into(),
+            CallbackMode::Full,
+            callback_output(
+                json!({
+                    "hookSpecificOutput": {
+                        "hookEventName": "PermissionRequest",
+                        "decision": {
+                            "behavior": "deny",
+                            "message": "blocked and stop the turn",
+                            "interrupt": true
+                        }
+                    }
+                }),
+                0,
+            ),
+        )
+        .unwrap();
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let (fiber, service) = mount(
+        &runtime,
+        callbacks,
+        vec![callback_registration("PermissionRequest", "deny", false)],
+    )
+    .await;
+    let result = service
+        .0
+        .invoke(request("PermissionRequest"))
+        .await
+        .unwrap();
+    assert_eq!(result.decision, Some(HookDecision::Deny));
+    assert!(result.stop_loop);
+    fiber.dispose().await.unwrap();
+}
+
+#[tokio::test]
+async fn post_tool_use_exit_two_carries_stderr_without_a_veto() {
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let host = Arc::new(Host {
+        raw: HookRawOutput {
+            exit_code: 2,
+            stdout: String::new(),
+            stderr: "post action warning".into(),
+            environment_script: None,
+        },
+        ..Default::default()
+    });
+    let (fiber, service) = mount(
+        &runtime,
+        host,
+        vec![registration(definition(
+            "PostToolUse",
+            json!({"type":"command","command":"fixture"}),
+        ))],
+    )
+    .await;
+    let result = service.0.invoke(request("PostToolUse")).await.unwrap();
+    assert_eq!(result.decision, None);
+    assert!(result.blocking_errors.is_empty());
+    assert_eq!(result.outcome, HookOutcome::Success);
+    assert_eq!(
+        result.results[0].reason.as_deref(),
+        Some("post action warning")
+    );
+    fiber.dispose().await.unwrap();
+}
+
+#[tokio::test]
+async fn notification_discards_decision_and_message_outputs() {
+    let callbacks = Arc::new(CallbackHookHost::new(Arc::new(Host::default())));
+    callbacks
+        .register_callback(
+            "notify".into(),
+            CallbackMode::Full,
+            callback_output(
+                json!({
+                    "decision": "block",
+                    "reason": "ignored",
+                    "continue": false,
+                    "systemMessage": "ignored",
+                    "hookSpecificOutput": {
+                        "hookEventName": "Notification",
+                        "terminalSequence": "\\033]9;4;1;2\\007"
+                    }
+                }),
+                0,
+            ),
+        )
+        .unwrap();
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let (fiber, service) = mount(
+        &runtime,
+        callbacks,
+        vec![callback_registration("Notification", "notify", false)],
+    )
+    .await;
+    let result = service.0.invoke(request("Notification")).await.unwrap();
+    assert_eq!(result.decision, None);
+    assert!(!result.stop_loop);
+    assert!(result.blocking_errors.is_empty());
+    assert!(result.results[0].system_message.is_none());
+    assert_eq!(
+        result.results[0].effects.terminal_sequence.as_deref(),
+        Some("\\033]9;4;1;2\\007")
+    );
+    fiber.dispose().await.unwrap();
+}
+
+#[tokio::test]
+async fn post_compact_discards_decision_and_model_facing_outputs() {
+    let callbacks = Arc::new(CallbackHookHost::new(Arc::new(Host::default())));
+    callbacks
+        .register_callback(
+            "post".into(),
+            CallbackMode::Full,
+            callback_output(
+                json!({
+                    "decision": "block",
+                    "reason": "ignored",
+                    "continue": false,
+                    "systemMessage": "ignored",
+                    "hookSpecificOutput": {
+                        "hookEventName": "PostCompact",
+                        "userDisplayMessage": "display only",
+                        "additionalContext": "ignored"
+                    }
+                }),
+                0,
+            ),
+        )
+        .unwrap();
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let (fiber, service) = mount(
+        &runtime,
+        callbacks,
+        vec![callback_registration("PostCompact", "post", false)],
+    )
+    .await;
+    let result = service.0.invoke(request("PostCompact")).await.unwrap();
+    assert_eq!(result.decision, None);
+    assert!(!result.stop_loop);
+    assert!(result.blocking_errors.is_empty());
+    assert!(result.additional_contexts.is_empty());
+    assert!(result.results[0].system_message.is_none());
+    assert_eq!(
+        result.results[0].effects.display_content.as_deref(),
+        Some("display only")
+    );
+    fiber.dispose().await.unwrap();
+}
+#[tokio::test]
+async fn duplicate_session_callback_overwrites_old_and_old_disposer_is_harmless() {
+    let callbacks = Arc::new(CallbackHookHost::new(Arc::new(Host::default())));
+    callbacks
+        .register_callback(
+            "same".into(),
+            CallbackMode::Full,
+            callback_output(json!({"decision":"approve"}), 0),
+        )
+        .unwrap();
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let (fiber, service) = mount(&runtime, callbacks.clone(), vec![]).await;
+    let scope = HookScope::Session {
+        session_id: "session".into(),
+    };
+    let old = service
+        .0
+        .register(
+            scope.clone(),
+            vec![callback_registration("PreToolUse", "same", false)],
+        )
+        .unwrap();
+    callbacks
+        .register_callback(
+            "same".into(),
+            CallbackMode::Full,
+            callback_output(json!({"decision":"block"}), 0),
+        )
+        .unwrap();
+    let new = service
+        .0
+        .register(
+            scope,
+            vec![callback_registration("PreToolUse", "same", false)],
+        )
+        .unwrap();
+    old.dispose().unwrap();
+    let result = service.0.invoke(request("PreToolUse")).await.unwrap();
+    assert_eq!(result.results.len(), 1);
+    assert_eq!(result.decision, Some(HookDecision::Deny));
+    new.dispose().unwrap();
+    assert!(
+        service
+            .0
+            .invoke(request("PreToolUse"))
+            .await
+            .unwrap()
+            .results
+            .is_empty()
+    );
+    fiber.dispose().await.unwrap();
+}
+#[tokio::test]
+async fn rewake_fifo_is_bounded_gated_and_cleared_at_session_end() {
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let host = Arc::new(Host {
+        raw: HookRawOutput {
+            exit_code: 2,
+            stdout: String::new(),
+            stderr: "wake".into(),
+            environment_script: None,
+        },
+        ..Default::default()
+    });
+    let (fiber, service) = mount(&runtime, host, vec![]).await;
+    let notifications = runtime
+        .context()
+        .service_snapshot::<HookNotificationsService>()
+        .unwrap();
+    notifications
+        .0
+        .set_session_state("session", false, vec!["running".into()]);
+    let mut req = request("PreToolUse");
+    req.non_interactive = true;
+    req.invocation_id = Some("running".into());
+    for n in 0..17 {
+        service.0.replace(vec![registration(definition("PreToolUse",json!({"id":format!("hook-{n}"),"type":"command","command":"fixture","async":true,"asyncRewake":true})))]).unwrap();
+        service.0.invoke(req.clone()).await.unwrap();
+    }
+    assert!(notifications.0.take_next("session").is_none());
+    notifications.0.set_session_state("session", true, vec![]);
+    for n in 0..16 {
+        let notification = notifications.0.take_next("session").unwrap();
+        assert_eq!(notification.hook_id, format!("hook-{n}"));
+        assert!(notification.target_invocation_id.is_none());
+    }
+    assert!(notifications.0.take_next("session").is_none());
+    service.0.invoke(req).await.unwrap();
+    service.0.end_session("session").unwrap();
+    assert!(notifications.0.take_next("session").is_none());
+    fiber.dispose().await.unwrap();
+}
+#[tokio::test]
+async fn waterfall_downstream_observes_rewritten_input() {
+    let callbacks = Arc::new(CallbackHookHost::new(Arc::new(Host::default())));
+    callbacks
+        .register_callback(
+            "rewrite".into(),
+            CallbackMode::Full,
+            callback_output(
+                json!({"hookSpecificOutput":{"updatedInput":{"command":"safe"}}}),
+                0,
+            ),
+        )
+        .unwrap();
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let (fiber, _) = mount(
+        &runtime,
+        callbacks,
+        vec![callback_registration("PreToolUse", "rewrite", false)],
+    )
+    .await;
+    let result = runtime
+        .context()
+        .waterfall::<PreToolUseHook, _, _>(request("PreToolUse"), |req| async move {
+            assert_eq!(req.input["tool_input"]["command"], "safe");
+            Ok(HookBatchResult {
+                updated_input: Some(json!({"command":"downstream"})),
+                ..Default::default()
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.updated_input.unwrap()["command"], "downstream");
+    fiber.dispose().await.unwrap();
+}
+
+#[tokio::test]
+async fn async_success_consumes_once_but_exit_two_does_not() {
+    for code in [0, 2] {
+        let runtime = Runtime::new(tokio::runtime::Handle::current());
+        let host = Arc::new(Host {
+            raw: HookRawOutput {
+                exit_code: code,
+                stdout: "{}".into(),
+                stderr: "wake".into(),
+                environment_script: None,
+            },
+            ..Default::default()
+        });
+        let (fiber,service)=mount(&runtime,host.clone(),vec![registration(definition("PreToolUse",json!({"type":"command","command":"fixture","once":true,"async":true,"asyncRewake":true})))]).await;
+        let mut req = request("PreToolUse");
+        req.non_interactive = true;
+        service.0.invoke(req.clone()).await.unwrap();
+        service.0.invoke(req).await.unwrap();
+        assert_eq!(
+            host.calls.load(Ordering::SeqCst),
+            if code == 0 { 1 } else { 2 }
+        );
+        fiber.dispose().await.unwrap();
+    }
+}
+#[tokio::test]
+async fn rewake_dedup_is_per_hook_and_target_and_released_on_consumption() {
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let host = Arc::new(Host {
+        raw: HookRawOutput {
+            exit_code: 2,
+            stdout: String::new(),
+            stderr: "wake".into(),
+            environment_script: None,
+        },
+        ..Default::default()
+    });
+    let (fiber,service)=mount(&runtime,host,vec![registration(definition("PreToolUse",json!({"id":"check","type":"command","command":"fixture","async":true,"asyncRewake":true})))]).await;
+    let notifications = runtime
+        .context()
+        .service_snapshot::<HookNotificationsService>()
+        .unwrap();
+    notifications
+        .0
+        .set_session_state("session", true, vec!["a".into(), "b".into()]);
+    let mut req = request("PreToolUse");
+    req.non_interactive = true;
+    for id in ["a", "a", "b"] {
+        req.invocation_id = Some(id.into());
+        service.0.invoke(req.clone()).await.unwrap();
+    }
+    let first = notifications.0.take_next("session").unwrap();
+    assert_eq!(first.target_invocation_id.as_deref(), Some("a"));
+    let second = notifications.0.take_next("session").unwrap();
+    assert_eq!(second.target_invocation_id.as_deref(), Some("b"));
+    assert!(notifications.0.take_next("session").is_none());
+    service.0.invoke(req).await.unwrap();
+    assert!(notifications.0.take_next("session").is_some());
+    fiber.dispose().await.unwrap();
+}
+#[tokio::test]
+async fn non_command_async_warns_without_downgrading_to_synchronous_execution() {
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let host = Arc::new(Host::default());
+    let mut entry = callback_registration("PreToolUse", "never", false);
+    entry.settings["hooks"]["PreToolUse"][0]["hooks"][0]["async"] = json!(true);
+    let (fiber, service) = mount(&runtime, host.clone(), vec![entry]).await;
+    let batch = service.0.invoke(request("PreToolUse")).await.unwrap();
+    assert!(batch.results.is_empty());
+    assert_eq!(host.calls.load(Ordering::SeqCst), 0);
+    assert!(
+        batch
+            .diagnostics
+            .iter()
+            .any(|d| d == "hook.async_type_unsupported")
+    );
+    fiber.dispose().await.unwrap();
+}
+
+#[tokio::test]
+async fn deny_and_defer_clear_both_individual_and_aggregate_rewrites() {
+    for decision in ["deny", "defer"] {
+        let callbacks = Arc::new(CallbackHookHost::new(Arc::new(Host::default())));
+        callbacks.register_callback("first".into(),CallbackMode::Full,callback_output(json!({"hookSpecificOutput":{"permissionDecision":"allow","updatedInput":{"command":"first"}}}),1)).unwrap();
+        callbacks.register_callback("last".into(),CallbackMode::Full,callback_output(json!({"hookSpecificOutput":{"permissionDecision":decision,"updatedInput":{"command":"must disappear"}}}),15)).unwrap();
+        let runtime = Runtime::new(tokio::runtime::Handle::current());
+        let (fiber, service) = mount(
+            &runtime,
+            callbacks,
+            vec![
+                callback_registration("PreToolUse", "first", false),
+                callback_registration("PreToolUse", "last", false),
+            ],
+        )
+        .await;
+        let result = service.0.invoke(request("PreToolUse")).await.unwrap();
+        assert!(result.updated_input.is_none());
+        assert!(result.results[1].updated_input.is_none());
+        fiber.dispose().await.unwrap();
+    }
+}
+#[tokio::test]
+async fn recheck_skips_command_http_mcp_agent_prompt_and_sdk_without_spawning() {
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let host = Arc::new(Host::default());
+    let mut entries = Vec::new();
+    for definition in [
+        json!({"type":"command","command":"never"}),
+        json!({"type":"http","url":"http://127.0.0.1"}),
+        json!({"type":"mcp_tool","server":"x","tool":"x"}),
+        json!({"type":"agent","prompt":"never"}),
+        json!({"type":"prompt","prompt":"never"}),
+        json!({"type":"callback","callback":{"mode":"SdkProxy","callbackId":"never"}}),
+    ] {
+        entries.push(registration(support::definition("PreToolUse", definition)));
+    }
+    let (fiber, service) = mount(&runtime, host.clone(), entries).await;
+    let mut req = request("PreToolUse");
+    req.decision_only = true;
+    let result = service.0.invoke(req).await.unwrap();
+    assert!(result.results.is_empty());
+    assert_eq!(host.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        result
+            .diagnostics
+            .iter()
+            .filter(|d| d.as_str() == "hook.recheck.side_effect_blocked")
+            .count(),
+        6
+    );
+    fiber.dispose().await.unwrap();
+}
+#[tokio::test]
+async fn missing_workspace_trust_gateway_never_implies_permission() {
+    struct Unavailable;
+    impl HookHost for Unavailable {
+        fn authorize<'a>(&'a self, _: &'a HookInvocation) -> HookFuture<'a, HookGrants> {
+            panic!("must not authorize")
+        }
+        fn matches<'a>(&'a self, _: &'a str, _: &'a str) -> HookFuture<'a, bool> {
+            panic!("must not match")
+        }
+        fn condition<'a>(&'a self, _: &'a str, _: &'a Value) -> HookFuture<'a, bool> {
+            panic!("must not filter")
+        }
+        fn execute<'a>(&'a self, _: &'a HookInvocation) -> HookFuture<'a, HookRawOutput> {
+            panic!("must not execute")
+        }
+        fn deliver<'a>(
+            &'a self,
+            _: &'a ExecuteCodeAgentHookRequest,
+            _: HookResult,
+        ) -> HookFuture<'a, ()> {
+            panic!("must not deliver")
+        }
+    }
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let (fiber, service) = mount(
+        &runtime,
+        Arc::new(Unavailable),
+        vec![registration(definition(
+            "PreToolUse",
+            json!({"type":"command","command":"never"}),
+        ))],
+    )
+    .await;
+    assert!(matches!(
+        service.0.invoke(request("PreToolUse")).await,
+        Err(HookError::Unavailable(_))
+    ));
+    let reached = Arc::new(AtomicUsize::new(0));
+    let observed = reached.clone();
+    let result = runtime
+        .context()
+        .waterfall::<PreToolUseHook, _, _>(request("PreToolUse"), move |_| {
+            let observed = observed.clone();
+            async move {
+                observed.fetch_add(1, Ordering::SeqCst);
+                Ok(HookBatchResult::default())
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(reached.load(Ordering::SeqCst), 1);
+    assert_eq!(result.decision, None);
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|code| code == "dependency_missing")
+    );
+    fiber.dispose().await.unwrap();
+}
+
+#[tokio::test]
+async fn recheck_is_not_bypassed_or_consumed_by_once_state() {
+    let callbacks = Arc::new(CallbackHookHost::new(Arc::new(Host::default())));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    callbacks.register_callback("guard".into(),CallbackMode::Full,Arc::new(move|call:HookInvocation|->HookFuture<'static,CallbackOutput>{
+        count.fetch_add(1,Ordering::SeqCst);
+        Box::pin(async move{Ok(CallbackOutput::Full(json!({"hookSpecificOutput":{"permissionDecision":if call.request.input["tool_input"]["danger"]==true {"deny"}else{"allow"}}})))})
+    })).unwrap();
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let (fiber, service) = mount(
+        &runtime,
+        callbacks,
+        vec![callback_registration("PreToolUse", "guard", true)],
+    )
+    .await;
+    let first = service.0.invoke(request("PreToolUse")).await.unwrap();
+    assert_eq!(first.decision, Some(HookDecision::Allow));
+    let mut final_input = request("PreToolUse");
+    final_input.input["tool_input"]["danger"] = json!(true);
+    let result = service
+        .0
+        .evaluate_decision(DecisionRecheck {
+            guard_id: "guard".into(),
+            generation: first.generation,
+            request: final_input,
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.decision, Some(HookDecision::Deny));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(
+        service
+            .0
+            .invoke(request("PreToolUse"))
+            .await
+            .unwrap()
+            .results
+            .is_empty()
+    );
+    fiber.dispose().await.unwrap();
+}
+
+#[tokio::test]
+async fn concurrent_once_waiter_retries_if_the_first_attempt_fails() {
+    let callbacks = Arc::new(CallbackHookHost::new(Arc::new(Host::default())));
+    let count = Arc::new(AtomicUsize::new(0));
+    let calls = count.clone();
+    callbacks
+        .register_callback(
+            "once".into(),
+            CallbackMode::Full,
+            Arc::new(
+                move |_: HookInvocation| -> HookFuture<'static, CallbackOutput> {
+                    let index = calls.fetch_add(1, Ordering::SeqCst);
+                    Box::pin(async move {
+                        if index == 0 {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                            Err(HookError::Execution("first attempt failed".into()))
+                        } else {
+                            Ok(CallbackOutput::Full(json!({})))
+                        }
+                    })
+                },
+            ),
+        )
+        .unwrap();
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let (fiber, service) = mount(
+        &runtime,
+        callbacks,
+        vec![callback_registration("PreToolUse", "once", true)],
+    )
+    .await;
+    let (one, two) = tokio::join!(
+        service.0.invoke(request("PreToolUse")),
+        service.0.invoke(request("PreToolUse"))
+    );
+    let results = [one.unwrap(), two.unwrap()];
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+    assert!(
+        results
+            .iter()
+            .any(|result| result.outcome == HookOutcome::Failed)
+    );
+    assert!(
+        results
+            .iter()
+            .any(|result| result.results.iter().any(|result| result.succeeded))
+    );
+    assert!(
+        service
+            .0
+            .invoke(request("PreToolUse"))
+            .await
+            .unwrap()
+            .results
+            .is_empty()
+    );
+    fiber.dispose().await.unwrap();
+}
+
+// HK-01: exercise native Cordis dispatch, not the service's direct invoke shortcut.
+#[tokio::test]
+async fn all_twenty_eight_native_event_triggers_reach_the_plugin() {
+    use hook_management_contracts::services::*;
+    let host = Arc::new(Host::default());
+    let events = &EVENTS[..28];
+    let registrations = events
+        .iter()
+        .map(|event| callback_registration(event, event, false))
+        .collect();
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let (fiber, _) = mount(&runtime, host.clone(), registrations).await;
+    let ctx = runtime.context();
+    macro_rules! intercept {
+        ($event:ty, $name:literal) => {
+            ctx.waterfall::<$event, _, _>(request($name), |_| async {
+                Ok(HookBatchResult::default())
+            })
+            .await
+            .unwrap();
+        };
+    }
+    macro_rules! notify {
+        ($event:ty, $name:literal) => {
+            ctx.emit::<$event>(request($name)).unwrap();
+        };
+    }
+    intercept!(PreToolUseHook, "PreToolUse");
+    intercept!(PermissionRequestHook, "PermissionRequest");
+    notify!(SessionStartHook, "SessionStart");
+    intercept!(StopHook, "Stop");
+    intercept!(SubagentStopHook, "SubagentStop");
+    intercept!(WorktreeCreateHook, "WorktreeCreate");
+    intercept!(PostToolUseHook, "PostToolUse");
+    intercept!(PostToolUseFailureHook, "PostToolUseFailure");
+    intercept!(UserPromptSubmitHook, "UserPromptSubmit");
+    notify!(StopFailureHook, "StopFailure");
+    intercept!(SubagentStartHook, "SubagentStart");
+    notify!(TaskCreatedHook, "TaskCreated");
+    notify!(TaskCompletedHook, "TaskCompleted");
+    notify!(TeammateIdleHook, "TeammateIdle");
+    notify!(SessionEndHook, "SessionEnd");
+    intercept!(PreCompactHook, "PreCompact");
+    intercept!(PostCompactHook, "PostCompact");
+    notify!(NotificationHook, "Notification");
+    notify!(PermissionDeniedHook, "PermissionDenied");
+    intercept!(SetupHook, "Setup");
+    intercept!(InstructionsLoadedHook, "InstructionsLoaded");
+    intercept!(CwdChangedHook, "CwdChanged");
+    intercept!(FileChangedHook, "FileChanged");
+    intercept!(WorktreeRemoveHook, "WorktreeRemove");
+    intercept!(ElicitationHook, "Elicitation");
+    notify!(ElicitationResultHook, "ElicitationResult");
+    notify!(ConfigChangeHook, "ConfigChange");
+    intercept!(MessageDisplayHook, "MessageDisplay");
+    tokio::time::timeout(Duration::from_secs(3), async {
+        // InstructionsLoaded has no producer in this process and is filtered at
+        // registration, so only 27 of the 28 pipeline events reach the plugin.
+        while host.calls.load(Ordering::SeqCst) != 27 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("each registered trigger executes once");
+    fiber.dispose().await.unwrap();
+}
+
+#[tokio::test]
+async fn subagent_stop_carries_the_transcript_alias() {
+    use agent_runtime_contracts::execution_and_scheduling::{
+        AgentContext, LoopPayload, RunId, UsageSummary,
+    };
+    use agent_runtime_contracts::services::execution_and_scheduling::events::LoopLifecycleWaterfall;
+    use agent_runtime_contracts::services::execution_and_scheduling::loop_events::{
+        LoopLifecycleHook, LoopLifecycleStage,
+    };
+    use std::path::PathBuf;
+
+    let transcript_path = PathBuf::from("C:/transcripts/agent-sub-1.jsonl");
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let transcript_fiber = runtime
+        .context()
+        .plugin(
+            FixedPathTranscriptPlugin,
+            FixedPathTranscriptApi {
+                path: transcript_path.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    let host = Arc::new(Host::default());
+    let (fiber, _) = mount(
+        &runtime,
+        host.clone(),
+        vec![command_registration("SubagentStop", "transcript")],
+    )
+    .await;
+
+    let agent_context: AgentContext = serde_json::from_value(serde_json::json!({
+        "identity": {
+            "runtime_id": "runtime",
+            "session_id": "s-1",
+            "agent_instance_id": "instance",
+        },
+        "generation": 1,
+        "agent_id": "sub-1",
+        "parent_agent_id": "main-agent",
+        "agent_name": "subagent",
+        "agent_type": "general-purpose",
+        "system_prompt": "",
+        "presenter": {},
+    }))
+    .unwrap();
+    let hook = LoopLifecycleHook {
+        session_id: "s-1".into(),
+        run_id: RunId::new("r-1"),
+        turn_id: None,
+        stage: LoopLifecycleStage::BeforeLoopEnd,
+        payload: LoopPayload {
+            agent_context: std::sync::Arc::new(agent_context),
+            turn: agent_runtime_contracts::execution_and_scheduling::LoopTurn {
+                model_response: "subagent final answer".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        run_usage: UsageSummary::default(),
+        turn_usage: None,
+    };
+    runtime
+        .context()
+        .waterfall::<LoopLifecycleWaterfall, _, _>(hook, |hook| async move { Ok(hook.payload) })
+        .await
+        .unwrap();
+
+    let inputs = host.inputs.lock().unwrap();
+    let input = inputs
+        .iter()
+        .find(|input| input["hook_event_name"] == "SubagentStop")
+        .expect("SubagentStop hook executes");
+    let path = transcript_path.to_string_lossy().to_string();
+    assert_eq!(input["agent_transcript_path"], json!(path));
+    assert_eq!(input["transcript"], json!(path));
+    assert_eq!(input["is_subagent"], json!(true));
+    assert_eq!(input["session_type"], json!("task"));
+    assert_eq!(
+        input["last_assistant_message"],
+        json!("subagent final answer"),
+        "SubagentStop carries this turn's model response"
+    );
+    drop(inputs);
+    fiber.dispose().await.unwrap();
+    transcript_fiber.dispose().await.unwrap();
+}
+
+/// Stop / StopFailure 经 SessionService 取会话最后一条 assistant 消息。
+#[tokio::test]
+async fn stop_carries_last_assistant_message_from_the_session() {
+    use agent_runtime_contracts::services::execution_and_scheduling::events::LoopContinuationWaterfall;
+    use agent_runtime_contracts::services::execution_and_scheduling::loop_events::LoopContinuationInput;
+
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    support::sessions::mount(
+        &runtime.context(),
+        support::sessions::TestSessions::with_assistant_text("  the final answer \n "),
+    )
+    .await;
+    let host = Arc::new(Host::default());
+    let (fiber, _) = mount(
+        &runtime,
+        host.clone(),
+        vec![command_registration("Stop", "stop")],
+    )
+    .await;
+
+    let input = LoopContinuationInput {
+        session_id: "s-stop".into(),
+        run_id: agent_runtime_contracts::execution_and_scheduling::RunId::new("r-1"),
+        turn: Default::default(),
+        error: None,
+        turn_count: 1,
+        tool_call_count: 0,
+    };
+    runtime
+        .context()
+        .waterfall::<LoopContinuationWaterfall, _, _>(input, |_| async {
+            Ok(agent_runtime_contracts::execution_and_scheduling::Continuation {
+                is_continue: false,
+                source: "test".into(),
+                reason: String::new(),
+                input: None,
+            })
+        })
+        .await
+        .unwrap();
+
+    let inputs = host.inputs.lock().unwrap();
+    let input = inputs
+        .iter()
+        .find(|input| input["hook_event_name"] == "Stop")
+        .expect("Stop hook executes");
+    assert_eq!(
+        input["last_assistant_message"],
+        json!("the final answer"),
+        "Stop carries the trimmed last assistant text"
+    );
+    drop(inputs);
+    fiber.dispose().await.unwrap();
+}
+
+/// StopFailure 经同一会话视图取最后 assistant 消息；无 assistant 消息时为 null。
+#[tokio::test]
+async fn stop_failure_carries_last_assistant_message() {
+    use agent_runtime_contracts::services::execution_and_scheduling::events::AgentCompletedEvent;
+
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    support::sessions::mount(
+        &runtime.context(),
+        support::sessions::TestSessions::with_assistant_text("partial answer"),
+    )
+    .await;
+    let host = Arc::new(Host::default());
+    let (fiber, _) = mount(
+        &runtime,
+        host.clone(),
+        vec![command_registration("StopFailure", "failure")],
+    )
+    .await;
+
+    let payload = stop_failure_payload("s-fail");
+    let envelope: context_management_contracts::EventEnvelope<_> =
+        context_management_contracts::EventEnvelope::new(
+            "evt-1".to_owned(),
+            <AgentCompletedEvent as cordis_plugin_sdk::Event>::NAME.to_owned(),
+            "2026-12-21T00:00:00.000Z".to_owned(),
+            payload,
+        );
+    runtime
+        .context()
+        .emit::<AgentCompletedEvent>(envelope)
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let inputs = host.inputs.lock().unwrap();
+    let input = inputs
+        .iter()
+        .find(|input| input["hook_event_name"] == "StopFailure")
+        .expect("StopFailure hook executes");
+    assert_eq!(input["last_assistant_message"], json!("partial answer"));
+    drop(inputs);
+    fiber.dispose().await.unwrap();
+}
+
+fn stop_failure_payload(session: &str) -> agent_runtime_contracts::services::execution_and_scheduling::events::AgentCompleted {
+    use agent_runtime_contracts::execution_and_scheduling as rt;
+    use agent_runtime_contracts::services::execution_and_scheduling::events::AgentCompleted;
+    AgentCompleted {
+        identity: rt::AgentIdentity {
+            agent_id: core_contracts::AgentId::new(session),
+            ..Default::default()
+        },
+        run_id: rt::RunId::new("r-1"),
+        outcome: rt::LoopOutcome::Failed,
+        stop_reason: None,
+        abort_requested: false,
+        errors: vec![rt::LoopError {
+            turn_id: None,
+            phase: rt::ErrorPhase::TurnStart,
+            reason: rt::LoopErrorReason::HandlerFailed,
+            message: "boom".into(),
+            retryable: false,
+        }],
+        instance_error: None,
+        agent_state: rt::AgentState {
+            status: rt::VisibilityStatus::Idle,
+            loop_status: rt::LoopStatus::Idle,
+            agent_status: rt::AgentStatus::Running,
+        },
+        usage: Default::default(),
+        input_origin: Default::default(),
+    }
+}

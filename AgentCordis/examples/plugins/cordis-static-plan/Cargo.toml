@@ -1,0 +1,12 @@
+[package]
+name = "cordis-static-plan"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+cordis-rs = { path = "../../../crates/cordis-rs" }
+tokio = { version = "1", features = ["macros", "rt", "time"] }
+
+[build-dependencies]
+cordis-build = { path = "../../../crates/cordis-build" }

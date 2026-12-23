@@ -1,0 +1,28 @@
+[package]
+name = "agent-runtime-contracts"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+description = "Domain ports and Service slots of the agent_runtime unit"
+
+[dependencies]
+cordis-rs.workspace = true
+core-contracts = { path = "../core-contracts" }
+core-domain-events = { path = "../core-domain-events" }
+thiserror = "2"
+futures-util = "0.3"
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+authorization-and-approval-contracts = { path = "../authorization-and-approval-contracts" }
+futures-core = { version = "0.3" }
+zeroize = { version = "1" }
+serde_json = { version = "1", features = ["raw_value"] }
+num-bigint = { version = "0.4" }
+serde_yaml = { version = "0.9" }
+serde_path_to_error = { version = "0.1" }
+sha2 = { version = "0.10" }
+semver = { version = "1" }
+hex = { version = "0.4" }
+serde = { version = "1", features = ["derive", "rc"] }
+
+[dependencies.agent-core-spec]
+path = "../agent-core-spec"

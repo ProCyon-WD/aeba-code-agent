@@ -1,0 +1,29 @@
+error[E0624]: method `select` is private
+ --> tests/fixtures/type_contracts/fail_internal_event_selection.rs:3:17
+  |
+3 |       let _ = ctx.select::<E>(EventRouting::Broadcast);
+  |                   ^^^^^^ private method
+  |
+ ::: src/context.rs
+  |
+  | /     pub(crate) fn select<E: Event>(
+  | |         &self,
+  | |         routing: EventRouting,
+  | |     ) -> Result<EventDispatch<E>, DispatchError> {
+  | |________________________________________________- private method defined here
+
+error[E0624]: method `prepare_dispatch` is private
+ --> tests/fixtures/type_contracts/fail_internal_event_selection.rs:4:17
+  |
+4 |       let _ = ctx.prepare_dispatch::<E>(EventRouting::Broadcast, args, DispatchMode::Emit);
+  |                   ^^^^^^^^^^^^^^^^ private method
+  |
+ ::: src/context.rs
+  |
+  | /     pub(crate) fn prepare_dispatch<E: Event>(
+  | |         &self,
+  | |         routing: EventRouting,
+  | |         args: E::Args,
+  | |         mode: crate::DispatchMode,
+  | |     ) -> Result<(EventDispatch<E>, E::Args), DispatchError> {
+  | |___________________________________________________________- private method defined here

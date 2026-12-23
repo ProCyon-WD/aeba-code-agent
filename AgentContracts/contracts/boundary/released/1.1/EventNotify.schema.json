@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeagent/schemas/boundary/EventNotify.schema.json",
+  "title": "EventNotify",
+  "description": "内核投给单元的事件（内核 → 单元通知）。",
+  "type": "object",
+  "properties": {
+    "id": {
+      "description": "事件标识，也是游标。",
+      "type": "string"
+    },
+    "payload": {
+      "description": "载荷。",
+      "type": "object",
+      "x-cordis-layer": "upstream",
+      "additionalProperties": {}
+    },
+    "pluginIds": {
+      "description": "只投给这些插件；缺省投给全部订阅者。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "replayed": {
+      "description": "是否为补投。",
+      "type": "boolean"
+    },
+    "timestamp": {
+      "description": "发生时间。",
+      "type": "string"
+    },
+    "truncated": {
+      "description": "载荷是否被截断。",
+      "type": "boolean"
+    },
+    "type": {
+      "description": "事件类型。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "type",
+    "timestamp",
+    "replayed",
+    "truncated"
+  ],
+  "additionalProperties": false
+}

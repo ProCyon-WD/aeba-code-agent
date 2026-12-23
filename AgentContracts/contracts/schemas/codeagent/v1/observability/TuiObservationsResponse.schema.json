@@ -1,0 +1,38 @@
+{
+  "$id": "https://codeagent/schemas/codeagent/v1/observability/TuiObservationsResponse.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TuiObservationsResponse",
+  "version": "1.0.0",
+  "x-codeagent-compatibility": {
+    "additive_fields_optional": true,
+    "breaking_fields_require_major": true
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "activation_epoch", "ack", "grants", "rejected"],
+  "properties": {
+    "version": { "const": 1 },
+    "activation_epoch": { "type": "string" },
+    "ack": { "$ref": "#/$defs/u64" },
+    "grants": {
+      "type": "array",
+      "maxItems": 32,
+      "items": { "$ref": "#/$defs/grant" }
+    },
+    "rejected": { "$ref": "#/$defs/u64" }
+  },
+  "$defs": {
+    "u64": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615 },
+    "grant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sampled", "trace_id", "root_span_id", "client_span_id"],
+      "properties": {
+        "sampled": { "type": "boolean" },
+        "trace_id": { "type": "string" },
+        "root_span_id": { "type": "string" },
+        "client_span_id": { "type": "string" }
+      }
+    }
+  }
+}

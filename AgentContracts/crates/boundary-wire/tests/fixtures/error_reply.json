@@ -1,0 +1,9 @@
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "error": {
+    "code": -32600,
+    "message": "超出单帧上限",
+    "data": { "code": "protocol.frame_too_large", "limitBytes": 16777216, "readBytes": 16777217 }
+  }
+}

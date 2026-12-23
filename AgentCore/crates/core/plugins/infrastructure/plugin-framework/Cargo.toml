@@ -1,0 +1,40 @@
+
+[ "package" ]
+"name" = "codeagent-plugin-plugin-framework"
+"version" = "0.1.0"
+"edition" = "2024"
+
+[ "package"."metadata" ]
+
+[ "package"."metadata"."codeagent" ]
+"domain" = "infrastructure"
+"plugin_id" = "plugin_framework"
+"logical_plugins" = ["plugin_framework"]
+
+[ "dependencies" ]
+agent-telemetry.workspace = true
+"serde_json" = "1"
+"tracing" = "0.1"
+
+[ "dependencies"."core-contracts" ]
+"workspace" = true
+
+[ "dependencies"."tokio" ]
+"version" = "1"
+"features" = ["rt", "sync"]
+
+
+[ "dependencies"."cordis-plugin-sdk" ]
+"workspace" = true
+
+[ "dev-dependencies" ]
+
+[ "dev-dependencies"."tokio" ]
+"version" = "1"
+"features" = ["macros", "rt", "time"]
+
+[ "dependencies"."core-plugin-catalog" ]
+"path" = "../../../../../crates/core/contracts/core-plugin-catalog"
+
+[ "dependencies"."core-runtime-services" ]
+"path" = "../../../contracts/core-runtime-services"

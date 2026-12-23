@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeagent/schemas/boundary/ServiceCall.schema.json",
+  "title": "ServiceCall",
+  "description": "插件经单元发起的反向调用（单元 → 内核通知）。",
+  "type": "object",
+  "properties": {
+    "args": {
+      "description": "参数。",
+      "x-cordis-layer": "upstream"
+    },
+    "callId": {
+      "description": "发起时所在的调用。",
+      "type": "string"
+    },
+    "ctx": {
+      "$ref": "#/$defs/HookContext",
+      "description": "会话上下文。"
+    },
+    "method": {
+      "description": "方法名。",
+      "type": "string"
+    },
+    "pluginId": {
+      "description": "插件标识。",
+      "type": "string"
+    },
+    "service": {
+      "description": "服务名，首版只有 `sdk`。",
+      "type": "string"
+    },
+    "serviceSeq": {
+      "description": "本次反向调用的序号，结果按它配对。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "pluginId",
+    "service",
+    "method",
+    "args",
+    "ctx",
+    "serviceSeq",
+    "callId"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "HookContext": {
+      "description": "调用发生的会话上下文。",
+      "type": "object",
+      "properties": {
+        "agentID": {
+          "description": "代理标识。",
+          "type": "string"
+        },
+        "cwd": {
+          "description": "工作目录。",
+          "type": "string"
+        },
+        "frame": {
+          "description": "调用帧。",
+          "$ref": "#/$defs/HookFrame"
+        },
+        "invoke": {
+          "description": "所属调用。",
+          "type": "string"
+        },
+        "sessionID": {
+          "description": "会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionID"
+      ],
+      "additionalProperties": false
+    },
+    "HookFrame": {
+      "description": "调用帧：`callback` 插件回调；`fallback` 回退。",
+      "type": "string",
+      "enum": [
+        "callback",
+        "fallback"
+      ]
+    }
+  }
+}

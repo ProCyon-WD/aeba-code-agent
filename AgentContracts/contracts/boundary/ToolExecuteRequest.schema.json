@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeagent/schemas/boundary/ToolExecuteRequest.schema.json",
+  "title": "ToolExecuteRequest",
+  "description": "内核请求单元执行插件工具。",
+  "type": "object",
+  "properties": {
+    "args": {
+      "description": "调用参数。",
+      "type": "object",
+      "x-cordis-layer": "upstream",
+      "additionalProperties": {}
+    },
+    "budgetMs": {
+      "description": "预算（毫秒）。",
+      "format": "uint64",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "type": "integer"
+    },
+    "context": {
+      "$ref": "#/$defs/ToolContext",
+      "description": "调用上下文。"
+    },
+    "pluginId": {
+      "description": "插件标识。",
+      "type": "string"
+    },
+    "tool": {
+      "description": "工具名。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "pluginId",
+    "tool",
+    "args",
+    "context",
+    "budgetMs"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "ToolContext": {
+      "description": "工具调用上下文。",
+      "type": "object",
+      "properties": {
+        "callId": {
+          "description": "工具调用标识。",
+          "type": "string"
+        },
+        "directory": {
+          "description": "项目目录。",
+          "type": "string"
+        },
+        "sessionID": {
+          "description": "会话标识。",
+          "type": "string"
+        },
+        "worktree": {
+          "description": "工作树目录。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionID",
+        "callId",
+        "directory",
+        "worktree"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

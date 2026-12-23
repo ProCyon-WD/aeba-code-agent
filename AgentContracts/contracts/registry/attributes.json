@@ -1,0 +1,33 @@
+{
+  "version": "1.1",
+  "attributes": [
+    {
+      "name": "memory_type",
+      "usage": "dimension",
+      "type": "enum",
+      "values": ["rss", "peak_rss", "virtual"],
+      "description": "Which process memory counter a data point reports."
+    },
+    {
+      "name": "runtime",
+      "usage": "dimension",
+      "type": "enum",
+      "values": ["rust"],
+      "description": "Runtime engine of the process that produced the data."
+    },
+    {
+      "name": "role",
+      "usage": "dimension",
+      "type": "enum",
+      "values": ["server", "headless"],
+      "description": "How the Core process was launched: a resident backend or a one-shot non-interactive CLI run."
+    },
+    {
+      "name": "trigger",
+      "usage": "dimension",
+      "type": "enum",
+      "values": ["startup", "shutdown"],
+      "description": "Plugin boundary at which a lifecycle data point was taken."
+    }
+  ]
+}

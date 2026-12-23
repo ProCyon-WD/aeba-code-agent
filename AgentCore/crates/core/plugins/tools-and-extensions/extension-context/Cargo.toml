@@ -1,0 +1,39 @@
+[package]
+name = "codeagent-plugin-extension-context"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Injects the available skills, prompt commands, MCP servers and subagents into each request as a static attachment"
+
+[package.metadata.codeagent]
+domain = "tools-and-extensions"
+plugin_id = "extension_context"
+logical_plugins = ["extension_context"]
+
+[dependencies]
+environment-management-contracts = { workspace = true }
+context-management-contracts = { workspace = true }
+core-contracts = { workspace = true }
+cordis-plugin-sdk = { workspace = true }
+skill-command-contracts = { workspace = true }
+# The listing also names the connected MCP servers, read from the MCP service.
+mcp-contracts = { workspace = true }
+# The listing also names the subagents that can be dispatched, read from the subagent catalogue.
+subagent-management-contracts = { workspace = true }
+# The definition of the running agent (system prompt, preloaded skills) arrives through the
+# runtime's `agent.loop_start` notification.
+agent-runtime-contracts = { workspace = true }
+# A subagent the user names with `@` is dispatched directly through the dispatch service, without
+# waiting for the model to call a tool.
+subagent-contracts = { workspace = true }
+core-plugin-catalog = { path = "../../../contracts/core-plugin-catalog" }
+serde_json = "1"
+
+[dev-dependencies]
+codeagent-extension-assets = { path = "../../../../common/extension-assets" }
+codeagent-plugin-session-management = { path = "../../context-management/session-management" }
+codeagent-plugin-skill-management = { path = "../skill-management" }
+codeagent-plugin-slash-command = { path = "../slash-command" }
+codeagent-plugin-subagent-management = { path = "../subagent-management" }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt"] }

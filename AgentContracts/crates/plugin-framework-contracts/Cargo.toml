@@ -1,0 +1,10 @@
+[package]
+name = "plugin-framework-contracts"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Domain ports and Service slots of the plugin_framework unit"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"

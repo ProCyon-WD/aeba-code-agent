@@ -1,0 +1,199 @@
+use super::*;
+use context_management_contracts::session::MessageExt;
+
+/// 收集器无需登记队列批次，附件按收集结果写入。
+#[tokio::test]
+async fn collector_writes_without_queue_registration() {
+    let harness = harness(false).await;
+    let session = SessionId::from("mixed");
+    harness.fake.register(&session);
+    let _collector = collector(&harness.root, "test.mixed", |_| {
+        vec![
+            text_attachment(attachment_subtype::STEER, "first"),
+            text_attachment(FILE_SUBTYPE, "file"),
+            text_attachment(attachment_subtype::STEER, "last"),
+        ]
+    })
+    .await;
+    harness
+        .attachments
+        .on_collect_request(turn_start_request(&session))
+        .await
+        .unwrap();
+    assert_eq!(
+        attachment_texts(&harness.fake.messages_snapshot()),
+        vec!["first", "file", "last"]
+    );
+}
+
+#[tokio::test]
+async fn provider_failure_is_caught_at_the_provider_boundary() {
+    let harness = harness(false).await;
+    let session = SessionId::from("s");
+    harness.fake.register(&session);
+    let _recovering = listen(
+        &harness.root,
+        "test.recovering",
+        Listener::<AttachmentCollectEvent>::mapper(|_, payload| async move {
+            // 提供者在自己的边界吞掉可恢复错误，返回原累加器继续后续收集。
+            Ok(payload)
+        }),
+    )
+    .await;
+    let _later = collector(&harness.root, "test.later", |_| {
+        vec![text_attachment(FILE_SUBTYPE, "later")]
+    })
+    .await;
+
+    harness
+        .attachments
+        .on_collect_request(turn_end_request(&session))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        attachment_texts(&harness.fake.messages_snapshot()),
+        vec!["later"]
+    );
+}
+
+#[tokio::test]
+async fn disabled_env_short_circuit_writes_nothing() {
+    let harness = harness(true).await;
+    let session = SessionId::from("s");
+    harness.fake.register(&session);
+    let _collector = collector(&harness.root, "test.collector", |_| {
+        vec![text_attachment(FILE_SUBTYPE, "x")]
+    })
+    .await;
+    // SAFETY: 用例持有独占环境锁。
+    unsafe { std::env::set_var("CODEAGENT3_DISABLE_ATTACHMENTS", "1") };
+
+    let written = harness
+        .attachments
+        .on_collect_request(turn_end_request(&session))
+        .await
+        .unwrap();
+
+    // SAFETY: 同上。
+    unsafe { std::env::remove_var("CODEAGENT3_DISABLE_ATTACHMENTS") };
+    assert_eq!(written, 0);
+    assert!(harness.fake.messages_snapshot().is_empty());
+}
+
+#[tokio::test]
+async fn write_failure_propagates() {
+    let harness = harness(false).await;
+    let session = SessionId::from("missing");
+    let error = harness
+        .attachments
+        .write_attachment_messages(
+            &session,
+            &crate::support::model_ref("m"),
+            &[text_attachment(FILE_SUBTYPE, "x")],
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, SessionWriteError::SessionNotFound));
+}
+
+#[tokio::test]
+async fn session_closed_drops_the_date_state() {
+    let harness = harness(false).await;
+    let session = SessionId::from("s");
+    harness.fake.register(&session);
+    harness.attachments.on_session_closed(&session);
+    // 重新关闭不应 panic，也不应影响其他会话。
+    harness
+        .attachments
+        .on_session_closed(&SessionId::from("other"));
+}
+
+#[tokio::test]
+async fn non_string_attachments_are_written_verbatim() {
+    let harness = harness(false).await;
+    let session = SessionId::from("s");
+    harness.fake.register(&session);
+    let _meter = mount_meter(
+        &harness.root,
+        FakeMeter {
+            per_message_tokens: 1,
+            window: Some(1_000),
+            last_usage: None,
+        },
+    )
+    .await;
+
+    let written = harness
+        .attachments
+        .write_attachment_messages(
+            &session,
+            &crate::support::model_ref("m"),
+            &[binary_attachment(DOCUMENT_SUBTYPE)],
+        )
+        .await
+        .unwrap();
+
+    // 没有序列化步骤：非字符串内容的附件不会被跳过，提供方类型与内容原样写入会话。
+    assert_eq!(written, 1);
+    let messages = harness.fake.messages_snapshot();
+    let [message] = messages.as_slice() else {
+        panic!("expected a single attachment message, got {messages:?}");
+    };
+    assert!(
+        matches!(
+            message,
+            Message::Attachment(body)
+                if body.subtype == DOCUMENT_SUBTYPE && body.content == json!(7_u32)
+        ),
+        "{message:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_muted_attachment_is_written_as_a_mute_message() {
+    let harness = harness(false).await;
+    let session = SessionId::from("s");
+    harness.fake.register(&session);
+
+    let written = harness
+        .attachments
+        .write_attachment_messages(
+            &session,
+            &crate::support::model_ref("m"),
+            &[
+                AttachmentMessage::text(attachment_subtype::STEER, "[task.notification] done")
+                    .with_is_mute(true),
+            ],
+        )
+        .await
+        .unwrap();
+
+    // 运行时自己产生的附件（任务通知）照常写入会话；`is_mute` 进入消息头，会话服务不发布
+    // 它的消息事件。
+    assert_eq!(written, 1);
+    let messages = harness.fake.messages_snapshot();
+    let [message] = messages.as_slice() else {
+        panic!("expected a single attachment message");
+    };
+    assert!(
+        matches!(
+            message,
+            Message::Attachment(body)
+                if body.subtype == attachment_subtype::STEER
+                    && body.content == json!("[task.notification] done")
+        ),
+        "{message:?}"
+    );
+    assert!(message.head().is_mute, "{message:?}");
+}
+
+#[tokio::test]
+async fn session_write_error_maps_message_write_errors() {
+    let write = SessionWriteError::from(MessageWriteError::SessionNotFound);
+    assert!(matches!(write, SessionWriteError::SessionNotFound));
+    assert!(matches!(
+        SessionWriteError::from(MessageWriteError::Internal("x".into())),
+        SessionWriteError::Internal(_)
+    ));
+}

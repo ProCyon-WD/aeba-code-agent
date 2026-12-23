@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeagent/schemas/boundary/UnitShutdownParams.schema.json",
+  "title": "UnitShutdownParams",
+  "description": "`unit/shutdown` 的参数：空对象，也可以省略 `params`。",
+  "type": "object",
+  "properties": {},
+  "additionalProperties": false
+}

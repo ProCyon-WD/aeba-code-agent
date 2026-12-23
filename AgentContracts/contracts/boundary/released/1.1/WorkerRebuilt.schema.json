@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeagent/schemas/boundary/WorkerRebuilt.schema.json",
+  "title": "WorkerRebuilt",
+  "description": "新 Worker 就绪且已完成插件重载（单元 → 内核通知）。内核据此更新加载状态并补投未确认事件。",
+  "type": "object",
+  "properties": {
+    "pluginId": {
+      "description": "本次重建归因的插件。无法归因时省略。",
+      "type": "string"
+    },
+    "loadedPluginIds": {
+      "description": "重载成功的插件。",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "failedPluginIds": {
+      "description": "重载失败的插件。与成功名单互斥。",
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  },
+  "required": ["loadedPluginIds", "failedPluginIds"],
+  "additionalProperties": false
+}

@@ -1,0 +1,39 @@
+//! 服务端为原生 Kernel 插件绑定产品授权和存储契约。
+
+use super::{PersistenceService, critical_policy::PolicyService};
+pub(crate) use crate::mock_runtime::agent_loop::KernelService;
+
+pub(super) type KernelPlugin =
+    crate::mock_runtime::agent_loop::KernelPlugin<PolicyService, PersistenceService>;
+
+#[cfg(test)]
+pub(crate) async fn mount_fixture(runtime: &mut super::builtin_runtime::BuiltinRuntime) {
+    use super::critical_policy::PolicyPlugin;
+    use cordis_rs::Service;
+    use core_contracts::PluginId;
+
+    runtime
+        .mount(
+            PluginId::from(PersistenceService::NAME),
+            codeagent_plugin_session_management::storage::SqliteStoragePlugin,
+            PersistenceService::open_in_memory().unwrap(),
+        )
+        .await
+        .unwrap();
+    runtime
+        .mount(
+            PluginId::from(PolicyService::NAME),
+            PolicyPlugin::default(),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    runtime
+        .mount(PluginId::from(KernelService::NAME), KernelPlugin::new(), ())
+        .await
+        .unwrap();
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/service/critical_kernel/tests.rs"]
+mod tests;

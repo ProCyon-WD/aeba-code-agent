@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeagent/schemas/boundary/EventTruncated.schema.json",
+  "title": "EventTruncated",
+  "description": "补投不全的通知（内核 → 单元通知）。",
+  "type": "object",
+  "properties": {
+    "cursor": {
+      "description": "不可补投范围的起始游标（含）。",
+      "type": "string"
+    },
+    "through": {
+      "description": "不可补投范围的截止游标（含），仅适用于指定插件。",
+      "type": "string"
+    },
+    "droppedCount": {
+      "description": "丢弃的事件数，仅用于统计。",
+      "format": "uint64",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "type": "integer"
+    },
+    "pluginId": {
+      "description": "插件标识。",
+      "type": "string"
+    },
+    "reason": {
+      "description": "原因。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "pluginId",
+    "cursor",
+    "through",
+    "droppedCount",
+    "reason"
+  ],
+  "additionalProperties": false
+}

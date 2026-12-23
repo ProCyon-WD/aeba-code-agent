@@ -1,0 +1,35 @@
+{
+  "$id": "https://codeagent/schemas/codeagent/v1/client/SelectSessionModelRequest.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SelectSessionModelRequest",
+  "version": "1.0.0",
+  "description": "更新会话的固定模型或恢复其当前默认模型。",
+  "type": "object",
+  "required": ["selection"],
+  "properties": {
+    "selection": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "model"],
+          "properties": {
+            "kind": { "const": "fixed" },
+            "model": { "$ref": "SubmitTurnRequest.schema.json#/$defs/model_reference" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": { "kind": { "const": "default" } },
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "x-codeagent-compatibility": {
+    "additive_fields_optional": true,
+    "breaking_fields_require_major": true
+  }
+}

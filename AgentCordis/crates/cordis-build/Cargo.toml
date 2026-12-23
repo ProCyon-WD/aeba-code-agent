@@ -1,0 +1,17 @@
+[package]
+name = "cordis-build"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+description = "Static startup dependency checks and build integration for Cordis"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+syn = { version = "2", default-features = false, features = ["full", "parsing", "printing"] }
+quote = "1"
+
+[[bin]]
+name = "cordis"
+path = "src/bin/cordis.rs"

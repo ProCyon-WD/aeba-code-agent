@@ -1,0 +1,18 @@
+[package]
+name = "fs-contracts"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+description = "Domain ports and Service slots of the fs unit"
+
+[dependencies]
+cordis-rs.workspace = true
+core-contracts = { path = "../core-contracts" }
+futures-core = { version = "0.3" }
+url = "2"
+zeroize = { version = "1" }
+thiserror = { version = "2" }
+serde_json = { version = "1", features = ["raw_value"] }
+num-bigint = { version = "0.4" }
+sha2 = { version = "0.10" }
+serde = { version = "1", features = ["derive"] }

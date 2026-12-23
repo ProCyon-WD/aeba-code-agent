@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeagent/schemas/boundary/JsonRpcFrame.schema.json",
+  "title": "JsonRpcFrame",
+  "description": "通道上的一帧。按字段组合分三种，读端在分派或配对前先判形状：有 `method`、`id` 为整数是请求；有 `method`、没有 `id` 是通知；没有 `method`、`id` 为整数，且 `result` 与 `error` 恰好有一个，是回复。对端无法确定配对编号时（帧不是 JSON、超限帧头里取不到 `id`）回的错误 `id` 为 `null`、只带 `error`。其他组合不合法。",
+  "type": "object",
+  "properties": {
+    "error": {
+      "description": "失败回复的错误。",
+      "$ref": "#/$defs/JsonRpcError"
+    },
+    "id": {
+      "description": "请求与回复的配对编号；通知没有。取值在 I-JSON 的整数范围内（不超过 2^53-1），两侧都能精确表示；只有无法配对的错误回复写 `null`。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ],
+      "maximum": 9007199254740991
+    },
+    "jsonrpc": {
+      "description": "固定为 `2.0`。",
+      "type": "string",
+      "pattern": "^2\\.0$"
+    },
+    "method": {
+      "description": "方法名；回复没有。",
+      "type": "string"
+    },
+    "params": {
+      "description": "请求或通知的参数。"
+    },
+    "result": {
+      "description": "成功回复的结果。"
+    }
+  },
+  "required": [
+    "jsonrpc"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "JsonRpcError": {
+      "description": "JSON-RPC 错误对象。",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "错误码，见架构说明书 KT-2「失败分类」。",
+          "format": "int32",
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "data": {
+          "description": "原因码及附加数据。",
+          "$ref": "#/$defs/JsonRpcErrorData"
+        },
+        "message": {
+          "description": "简短说明。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "data",
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "JsonRpcErrorData": {
+      "description": "错误附加数据。按错误码附带详情，附加字段原样透传。",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "原因码，见 Boundary 的 x-cordis-error-codes。保留未知原因码。",
+          "type": "string",
+          "minLength": 1
+        },
+        "limitBytes": {
+          "description": "单帧字节上限。protocol.frame_too_large 必须携带。",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "readBytes": {
+          "description": "超限行的字节数，自上一个换行起算，含结尾的换行。protocol.frame_too_large 必须携带。",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": ["code"],
+      "additionalProperties": {}
+    }
+  }
+}

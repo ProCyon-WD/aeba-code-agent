@@ -1,0 +1,14 @@
+[package]
+name = "identity-and-credentials-contracts"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+description = "Domain ports and Service slots of the identity_and_credentials unit"
+
+[dependencies]
+cordis-rs.workspace = true
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+futures-core = { version = "0.3" }
+zeroize = { version = "1" }
+thiserror = { version = "2" }
+serde = { version = "1", features = ["derive"] }

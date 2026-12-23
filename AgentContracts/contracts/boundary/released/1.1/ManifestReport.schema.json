@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeagent/schemas/boundary/ManifestReport.schema.json",
+  "title": "ManifestReport",
+  "description": "单元报告一个插件的贡献（单元 → 内核通知）。",
+  "type": "object",
+  "properties": {
+    "commands": {
+      "description": "声明的命令。",
+      "items": {
+        "$ref": "#/$defs/CommandDeclaration"
+      },
+      "type": "array"
+    },
+    "hooks": {
+      "description": "声明的 hook。",
+      "items": {
+        "$ref": "#/$defs/HookDeclaration"
+      },
+      "type": "array"
+    },
+    "pluginId": {
+      "description": "插件标识。",
+      "type": "string"
+    },
+    "sourceDigest": {
+      "description": "入口内容摘要。",
+      "type": "string"
+    },
+    "subscriptions": {
+      "description": "订阅的事件。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "tools": {
+      "description": "声明的工具。",
+      "items": {
+        "$ref": "#/$defs/ToolDeclaration"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "pluginId",
+    "hooks",
+    "tools",
+    "commands",
+    "subscriptions"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "CommandDeclaration": {
+      "description": "插件声明的一个命令。",
+      "type": "object",
+      "properties": {
+        "description": {
+          "description": "说明。",
+          "type": "string"
+        },
+        "name": {
+          "description": "命令名。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "HookDeclaration": {
+      "description": "插件声明的一个 hook。",
+      "type": "object",
+      "properties": {
+        "event": {
+          "description": "标准事件名。",
+          "type": "string"
+        },
+        "hook": {
+          "description": "插件侧的 hook 名。",
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/HookMode",
+          "description": "派发模式。"
+        },
+        "phase": {
+          "$ref": "#/$defs/HookPhase",
+          "description": "阶段。"
+        }
+      },
+      "required": [
+        "event",
+        "phase",
+        "hook",
+        "mode"
+      ],
+      "additionalProperties": false
+    },
+    "HookMode": {
+      "description": "派发模式：`chain` 依次改写；`notify` 只通知；`decide` 给出决定。",
+      "type": "string",
+      "enum": [
+        "chain",
+        "notify",
+        "decide"
+      ]
+    },
+    "HookPhase": {
+      "description": "hook 阶段：`before` 事件发生前；`after` 事件发生后；`decide` 决策；`transform` 改写变换；`notify` 旁听通知。",
+      "type": "string",
+      "enum": [
+        "before",
+        "after",
+        "decide",
+        "transform",
+        "notify"
+      ]
+    },
+    "ToolDeclaration": {
+      "description": "插件声明的一个工具。",
+      "type": "object",
+      "properties": {
+        "description": {
+          "description": "给模型看的说明。",
+          "type": "string"
+        },
+        "name": {
+          "description": "工具名。",
+          "type": "string"
+        },
+        "parameters": {
+          "description": "参数的 JSON Schema。",
+          "type": "object",
+          "x-cordis-layer": "upstream",
+          "additionalProperties": {}
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "parameters"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

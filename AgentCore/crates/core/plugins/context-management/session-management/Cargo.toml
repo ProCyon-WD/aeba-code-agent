@@ -1,0 +1,267 @@
+
+[ "package" ]
+"version" = "0.1.0"
+"edition" = "2024"
+"name" = "codeagent-plugin-session-management"
+
+[ "package"."metadata" ]
+
+[ "package"."metadata"."codeagent" ]
+"domain" = "context-management"
+"plugin_id" = "session_management"
+"logical_plugins" = ["session_management"]
+"source_components" = ["agent-turn-storage", "agent-sessions", "agent-storage-sqlite"]
+
+[ "dependencies" ]
+agent-telemetry.workspace = true
+
+[ "dependencies"."environment-management-contracts" ]
+"workspace" = true
+
+[ "dependencies"."flate2" ]
+"version" = "1"
+
+[ "dependencies"."fancy-regex" ]
+"version" = "0.19"
+
+[ "dependencies"."base64" ]
+"version" = "0.22"
+
+[ "dependencies"."chrono" ]
+"version" = "0.4"
+"default-features" = false
+"features" = ["clock", "std"]
+
+[ "dependencies"."cac-llm-contracts" ]
+"workspace" = true
+
+[ "dependencies"."core-contracts" ]
+"workspace" = true
+
+[ "dependencies"."core-wire" ]
+"workspace" = true
+
+[ "dependencies"."agent-runtime-contracts" ]
+"workspace" = true
+
+[ "dependencies"."subagent-contracts" ]
+"workspace" = true
+
+[ "dependencies"."identity-and-credentials-contracts" ]
+"workspace" = true
+
+[ "dependencies"."context-management-contracts" ]
+"workspace" = true
+
+[ "dependencies"."context-management-external-contracts" ]
+"workspace" = true
+
+[ "dependencies"."tool-execution-contracts" ]
+"workspace" = true
+
+[ "dependencies"."agent-runtime-activity" ]
+"path" = "../../../../common/runtime-activity"
+
+[ "dependencies"."hook-management-contracts" ]
+"workspace" = true
+
+[ "dependencies"."model-selection-contracts" ]
+"workspace" = true
+
+[ "dependencies"."permission-contracts" ]
+"workspace" = true
+
+[ "dependencies"."futures-core" ]
+"version" = "0.3"
+
+[ "dependencies"."futures-executor" ]
+"version" = "0.3"
+
+[ "dependencies"."futures-util" ]
+"version" = "0.3"
+
+[ "dependencies"."rusqlite" ]
+"version" = "0.32"
+"features" = ["backup", "bundled", "hooks"]
+
+[ "dependencies"."rustc-hash" ]
+"version" = "2"
+
+[ "dependencies"."serde" ]
+"version" = "1"
+"features" = ["derive"]
+
+[ "dependencies"."serde_json" ]
+"version" = "1"
+
+[ "dependencies"."agent-plugin-http" ]
+"path" = "../../../../common/plugin-http"
+
+[ "dependencies"."axum" ]
+"version" = "0.8"
+
+[ "dependencies"."sha2" ]
+"version" = "0.10"
+
+[ "dependencies"."similar" ]
+"version" = "3"
+
+
+[ "dependencies"."sqlx-core" ]
+"version" = "=0.8.6"
+"default-features" = false
+"features" = ["migrate"]
+
+[ "dependencies"."sqlx-sqlite" ]
+"version" = "=0.8.6"
+"default-features" = false
+"features" = ["bundled", "migrate"]
+
+[ "dependencies"."tempfile" ]
+"version" = "3"
+
+[ "dependencies"."thiserror" ]
+"version" = "2"
+
+[ "dependencies"."tiktoken-rs" ]
+"version" = "0.12"
+
+[ "dependencies"."uuid" ]
+"version" = "1"
+"features" = ["v4"]
+
+[ "dependencies"."tracing" ]
+"version" = "0.1"
+"default-features" = false
+"features" = ["std"]
+
+[ "dependencies"."cordis-plugin-sdk" ]
+"workspace" = true
+
+[ "dependencies"."tokio" ]
+"version" = "1"
+"features" = ["macros", "rt", "sync", "time"]
+
+[ "dev-dependencies" ]
+
+[ "dev-dependencies"."codeagent-plugin-environment-management" ]
+"path" = "../../infrastructure/environment-management"
+"features" = ["test-support"]
+
+[ "dev-dependencies"."codeagent-plugin-configuration-and-feature-flags" ]
+"path" = "../../infrastructure/configuration-and-feature-flags"
+
+[ "dev-dependencies"."codeagent-plugin-agent-runtime" ]
+"path" = "../../execution-and-scheduling/agent-runtime"
+
+[ "dev-dependencies"."codeagent-plugin-plugin-framework" ]
+"path" = "../../infrastructure/plugin-framework"
+
+[ "dev-dependencies"."codeagent-plugin-git" ]
+"path" = "../../infrastructure/git"
+
+[ "dev-dependencies"."codeagent-plugin-http-server" ]
+"path" = "../../interfaces-and-services/http-server"
+
+[ "dev-dependencies"."http-body-util" ]
+"version" = "0.1"
+
+[ "dev-dependencies"."tokio" ]
+"version" = "1"
+"features" = ["net", "rt-multi-thread"]
+
+[ "dev-dependencies"."tower" ]
+"version" = "0.5"
+"features" = ["util"]
+
+[ "dev-dependencies"."futures-util" ]
+"version" = "0.3"
+
+[ "build-dependencies" ]
+
+[ "target" ]
+
+[ "target"."cfg(any(target_os = \"linux\", target_os = \"macos\"))" ]
+
+[ "target"."cfg(any(target_os = \"linux\", target_os = \"macos\"))"."dependencies" ]
+
+[ "target"."cfg(any(target_os = \"linux\", target_os = \"macos\"))"."dependencies"."rustix" ]
+"version" = "1"
+"features" = ["fs", "process"]
+
+[ "target"."cfg(windows)" ]
+
+[ "target"."cfg(windows)"."dependencies" ]
+
+[ "target"."cfg(windows)"."dependencies"."same-file" ]
+"version" = "1"
+
+[ "target"."cfg(windows)"."dependencies"."windows-sys" ]
+"version" = "0.61"
+"features" = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading"]
+
+[ "target"."cfg(windows)"."dev-dependencies" ]
+
+[ "target"."cfg(windows)"."dev-dependencies"."windows-sys" ]
+"version" = "0.61"
+"features" = ["Win32_System_Ioctl", "Win32_System_SystemServices"]
+
+[ "dependencies"."core-plugin-catalog" ]
+"path" = "../../../../../crates/core/contracts/core-plugin-catalog"
+
+[ "dependencies"."core-runtime-services" ]
+"path" = "../../../contracts/core-runtime-services"
+
+[ "dependencies"."git-contracts" ]
+"workspace" = true
+
+[ "dependencies"."core-openapi" ]
+"path" = "../../../contracts/core-openapi"
+
+[ "dependencies"."authorization-and-approval-contracts" ]
+"workspace" = true
+
+[ "dependencies"."configuration-and-feature-flags-contracts" ]
+"workspace" = true
+
+[ "dependencies"."model-access-contracts" ]
+"workspace" = true
+
+[ "dependencies"."agent-model-selection-storage" ]
+"path" = "../../../model-management/model-selection-storage"
+
+[ "dependencies"."sdk-integration-contracts" ]
+"workspace" = true
+
+[ "dependencies"."model-providers-contracts" ]
+"workspace" = true
+
+[ "dependencies"."subprocess-contracts" ]
+"workspace" = true
+
+[ "dependencies"."codeagent-plugin-workspace-management" ]
+"path" = "../../infrastructure/workspace-management"
+
+[ "dev-dependencies"."codeagent-plugin-storage" ]
+"path" = "../../infrastructure/storage"
+
+[ "dev-dependencies"."codeagent-plugin-tool-runtime" ]
+"path" = "../../tools-and-extensions/tool-runtime"
+
+[ "dev-dependencies"."codeagent-plugin-observability-service" ]
+"path" = "../../observability/observability-service"
+
+[ "dev-dependencies"."observability-service-contracts" ]
+"workspace" = true
+
+[dev-dependencies.codeagent-plugin-session-state]
+path = "../../session-state"
+
+[dependencies.memmap2]
+workspace = true
+
+[dependencies.rmp-serde]
+workspace = true
+
+[dependencies.ring]
+version = "0.17"

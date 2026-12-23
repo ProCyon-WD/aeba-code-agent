@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeagent/schemas/boundary/PluginLoadRequest.schema.json",
+  "title": "PluginLoadRequest",
+  "description": "内核请求单元装载一个插件。",
+  "type": "object",
+  "properties": {
+    "directory": {
+      "description": "插件看到的项目目录。",
+      "type": "string"
+    },
+    "ecosystem": {
+      "description": "生态键。",
+      "type": "string"
+    },
+    "entry": {
+      "description": "插件入口文件。",
+      "type": "string"
+    },
+    "grants": {
+      "description": "授予插件的反向调用授权。",
+      "items": {
+        "$ref": "#/$defs/HookGrant"
+      },
+      "type": "array"
+    },
+    "init": {
+      "description": "装载时交给插件的初始化数据。",
+      "type": "object",
+      "x-cordis-layer": "upstream",
+      "additionalProperties": {}
+    },
+    "pluginId": {
+      "description": "插件标识。",
+      "type": "string"
+    },
+    "scope": {
+      "description": "来源作用域，如 `global`。",
+      "type": "string"
+    },
+    "sourceDigest": {
+      "description": "入口内容摘要。",
+      "type": "string"
+    },
+    "worktree": {
+      "description": "插件看到的工作树目录。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "pluginId",
+    "ecosystem",
+    "entry",
+    "directory",
+    "worktree",
+    "scope",
+    "init",
+    "grants"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "GrantKind": {
+      "description": "授权种类：`sdk` SDK 反向调用。",
+      "type": "string",
+      "enum": [
+        "sdk"
+      ]
+    },
+    "HookGrant": {
+      "description": "一项反向调用授权。",
+      "type": "object",
+      "properties": {
+        "capabilities": {
+          "description": "允许的方法。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "grantId": {
+          "description": "授权标识。",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/GrantKind",
+          "description": "授权种类。"
+        },
+        "sessionIds": {
+          "description": "授权覆盖的会话。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "grantId",
+        "kind",
+        "sessionIds",
+        "capabilities"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

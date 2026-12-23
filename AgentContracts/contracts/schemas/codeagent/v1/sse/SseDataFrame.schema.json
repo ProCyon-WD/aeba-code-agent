@@ -1,0 +1,56 @@
+{
+  "$id": "https://codeagent/schemas/codeagent/v1/sse/SseDataFrame.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SseDataFrame",
+  "version": "1.0.0",
+  "description": "SSE producer wire shape for business data only. Metadata is optional after trace negotiation. Receivers ignore unknown metadata extensions and discard structurally invalid or duplicate metadata while retaining valid events. Event-specific properties follow the core-wire Event union.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
+    },
+    "properties": {
+      "type": "object"
+    },
+    "metadata": {
+      "type": "object",
+      "properties": {
+        "traceparent": {
+          "type": "string"
+        },
+        "tracestate": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "operation_id": {
+          "type": "string"
+        },
+        "agent_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "traceparent"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "id",
+    "type",
+    "properties"
+  ],
+  "additionalProperties": false,
+  "x-codeagent-compatibility": {
+    "additive_fields_optional": true,
+    "breaking_fields_require_major": true
+  }
+}

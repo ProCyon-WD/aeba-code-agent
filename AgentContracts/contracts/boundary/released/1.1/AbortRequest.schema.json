@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeagent/schemas/boundary/AbortRequest.schema.json",
+  "title": "AbortRequest",
+  "description": "取消一次在途调用（双向通知）。",
+  "type": "object",
+  "properties": {
+    "callId": {
+      "description": "调用的业务标识，可复用，不用于取消配对。",
+      "type": "string"
+    },
+    "requestId": {
+      "description": "hook 和 tool 使用 JSON-RPC id，sdk 使用 service/call 的 serviceSeq。按连接代次及编号匹配尚未结束的请求。",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "scope": {
+      "$ref": "#/$defs/AbortScope",
+      "description": "调用所属类别。"
+    }
+  },
+  "required": [
+    "callId",
+    "requestId",
+    "scope"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "AbortScope": {
+      "description": "调用类别：`hook` hook 调用；`tool` 工具执行；`sdk` SDK 反向调用。",
+      "type": "string",
+      "enum": [
+        "hook",
+        "tool",
+        "sdk"
+      ]
+    }
+  }
+}

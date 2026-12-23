@@ -1,0 +1,36 @@
+
+[ "package" ]
+"name" = "codeagent-plugin-model-access"
+"version" = "0.1.0"
+"edition" = "2024"
+
+[ "package"."metadata" ]
+
+[ "package"."metadata"."codeagent" ]
+"domain" = "model-management"
+"plugin_id" = "model_access"
+"logical_plugins" = ["model_access"]
+
+[ "dependencies" ]
+
+[ "dependencies"."core-contracts" ]
+"workspace" = true
+
+
+[ "dependencies"."cordis-plugin-sdk" ]
+"workspace" = true
+
+[ "dev-dependencies" ]
+
+[ "dev-dependencies"."tokio" ]
+"version" = "1"
+"features" = ["macros", "rt", "time"]
+
+[ "dependencies"."core-plugin-catalog" ]
+"path" = "../../../../../crates/core/contracts/core-plugin-catalog"
+
+[ "dependencies"."model-access-contracts" ]
+"workspace" = true
+
+[dependencies.agent-model-inference-support]
+path = "../../../../common/model-management/model-inference-support"

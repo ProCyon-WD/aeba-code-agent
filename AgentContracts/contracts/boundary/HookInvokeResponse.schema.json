@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeagent/schemas/boundary/HookInvokeResponse.schema.json",
+  "title": "HookInvokeResponse",
+  "description": "单元对 `hook/invoke` 的回复：按插件逐个给出结果。",
+  "type": "object",
+  "properties": {
+    "plugins": {
+      "description": "各插件的结果。",
+      "items": {
+        "$ref": "#/$defs/PluginOutcome"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "plugins"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "DecisionKind": {
+      "description": "决定取值：`allow` 放行；`deny` 拒绝；`ask` 询问用户。",
+      "type": "string",
+      "enum": [
+        "allow",
+        "deny",
+        "ask"
+      ],
+      "x-cordis-unknown": "deny"
+    },
+    "HookDecision": {
+      "description": "决策。",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/DecisionKind",
+          "description": "决定。"
+        },
+        "reason": {
+          "description": "理由。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "HookPatch": {
+      "description": "一条 JSON Patch 操作。",
+      "type": "object",
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/PatchOp",
+          "description": "操作。"
+        },
+        "path": {
+          "description": "JSON Pointer。",
+          "type": "string"
+        },
+        "value": {
+          "description": "新值。",
+          "x-cordis-layer": "upstream"
+        }
+      },
+      "required": [
+        "op",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "OutcomeKind": {
+      "description": "结果种类：`ok` 正常返回；`thrown` 插件抛错；`infrastructure` 基础设施失败；`not_run` 链已中止、没有执行。",
+      "type": "string",
+      "enum": [
+        "ok",
+        "thrown",
+        "infrastructure",
+        "not_run"
+      ],
+      "x-cordis-unknown": "infrastructure"
+    },
+    "PatchOp": {
+      "description": "JSON Patch 操作种类：`add` 新增；`replace` 替换；`remove` 删除。",
+      "type": "string",
+      "enum": [
+        "add",
+        "replace",
+        "remove"
+      ]
+    },
+    "PluginOutcome": {
+      "description": "一个插件的 hook 结果。",
+      "type": "object",
+      "properties": {
+        "decision": {
+          "description": "决策结果。",
+          "$ref": "#/$defs/HookDecision"
+        },
+        "detail": {
+          "description": "失败细节。",
+          "type": "string"
+        },
+        "message": {
+          "description": "失败说明。",
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/OutcomeKind",
+          "description": "结果种类。"
+        },
+        "patch": {
+          "description": "对事件数据的 JSON Patch。",
+          "items": {
+            "$ref": "#/$defs/HookPatch"
+          },
+          "type": "array"
+        },
+        "pluginId": {
+          "description": "插件标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pluginId",
+        "outcome"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

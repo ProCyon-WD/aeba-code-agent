@@ -1,0 +1,16 @@
+[package]
+name = "task-jobs-contracts"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Task registry port of the task_jobs unit"
+
+[dependencies]
+cordis-rs.workspace = true
+core-contracts = { path = "../core-contracts" }
+core-domain-events = { path = "../core-domain-events" }
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["sync", "time"] }

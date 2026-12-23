@@ -1,0 +1,20 @@
+{
+  "$id": "https://codeagent/schemas/codeagent/v1/sse/GlobalEventQuery.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GlobalEventQuery",
+  "version": "1.0.0",
+  "type": "object",
+  "properties": {
+    "workspace": {
+      "type": "string"
+    },
+    "cursor": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "x-codeagent-compatibility": {
+    "additive_fields_optional": true,
+    "breaking_fields_require_major": true
+  }
+}

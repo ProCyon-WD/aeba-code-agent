@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeagent/schemas/boundary/ServiceResult.schema.json",
+  "title": "ServiceResult",
+  "description": "反向调用的结果（内核 → 单元通知）。",
+  "type": "object",
+  "properties": {
+    "error": {
+      "description": "失败时的错误。",
+      "$ref": "#/$defs/ServiceErrorBody"
+    },
+    "ok": {
+      "description": "是否成功。",
+      "type": "boolean"
+    },
+    "serviceSeq": {
+      "description": "对应的反向调用序号。",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "value": {
+      "description": "成功时的值。",
+      "x-cordis-layer": "upstream"
+    }
+  },
+  "required": [
+    "serviceSeq",
+    "ok"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "ServiceErrorBody": {
+      "description": "反向调用的错误。",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "错误码，如 `grant.missing`。",
+          "type": "string"
+        },
+        "detail": {
+          "description": "细节。",
+          "type": "string"
+        },
+        "message": {
+          "description": "说明。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

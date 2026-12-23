@@ -1,0 +1,10 @@
+[package]
+name = "environment-management-contracts"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Cordis services for registered environment access"
+
+[dependencies]
+linkme = "0.3"
+cordis-rs.workspace = true

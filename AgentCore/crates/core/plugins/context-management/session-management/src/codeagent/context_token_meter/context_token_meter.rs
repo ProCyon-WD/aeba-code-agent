@@ -1,0 +1,416 @@
+//! `context-token-meter` 的域内实现：token 估算、实际用量读取、上下文窗口查询与分类计量入口。
+//!
+//! 计量口径单源（设计 §3.1.6.1 要点 2；按用户裁决把本地精确计数纳入估算链）：
+//! 估算链为「API usage 锚点 / countTokens API（优先）→ 本地 BPE 词表精确计数 → 采样加权粗估（兜底）」。
+//! 锚点回溯见 `super::anchors`、估算链结果组装见 `super::breakdown`、构成分解见 `super::stats`。
+//! 调用方（context 的 /context 编排与请求组装、compact 系阈值检查、context-budget、状态栏）
+//! 只依赖 [`ContextTokenMeterApi`] 的正式接口，不自行粗估。
+//!
+//! 尚未落地的外部依赖以 `TODO(design)` 标注并留痕，不伪造数值：
+//! - countTokens API 本体属 llm 域，模型域尚无该接口（不可用时先回退本地 BPE）；
+//! - 记忆文件 / skill / 自定义 agent / MCP 工具的提供方插件未实现；
+//! - 模型上下文窗口的权威来源（模型配置）未实现，当前按模型族给保守窗口。
+
+use context_management_contracts::session::MessageExt;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use crate::codeagent::model_service;
+use context_management_contracts::context::{
+    AttachmentEstimator, CategoryOpts, ContextTokenMeterApi, ContextWindowLimits, CountTokensError,
+    MeterError, NormalizedTokenUsage, TextEstimator, TokenCategory, TokenDetails, TokenEstimate,
+};
+use context_management_contracts::session::{
+    AttachmentMessage, AttachmentMessageExt, Message, MessageBlock,
+};
+use cordis_plugin_sdk::Context;
+use core_contracts::SessionId;
+use core_contracts::{ModelCapabilities, ModelRef};
+use model_access_contracts::inference::ToolSchema;
+
+use super::estimation::{
+    OPAQUE_MEDIA_TOKENS, attachment_value_tokens, estimate_token_count_local, tool_result_tokens,
+};
+use super::tokenizer::LocalTokenizer;
+
+/// 未知模型窗口的保守默认值（设计 AR-EST 兜底：保守窗口避免低估）。
+const DEFAULT_CONTEXT_WINDOW: u64 = 200_000;
+/// 长上下文模型族的窗口。
+const LARGE_CONTEXT_WINDOW: u64 = 1_000_000;
+/// 模型族 → 上下文窗口。按顺序匹配，首个命中即生效；未知模型回退默认窗口。
+const WINDOW_RULES: &[(&str, u64)] = &[
+    ("gemini", LARGE_CONTEXT_WINDOW),
+    ("gpt-4.1", LARGE_CONTEXT_WINDOW),
+    ("claude", DEFAULT_CONTEXT_WINDOW),
+];
+/// 输出上限不超过窗口的四分之一，避免保留窗口被输出预算吃满。
+const MAX_OUTPUT_RATIO: u64 = 4;
+/// 输出上限的绝对上界。
+const MAX_OUTPUT_CAP: u64 = 32_000;
+/// 无文本负载、且未注册专属预估器的附件保守估算。
+const OPAQUE_ATTACHMENT_TOKENS: u64 = 1_000;
+
+/// 附件类型专属估算器注册表：类型标识为附件类型在线上契约里的 snake_case 名，
+/// 重复注册不做静默覆盖。
+type Attachments = Arc<Mutex<HashMap<String, Arc<dyn AttachmentEstimator>>>>;
+
+/// context-token-meter 的域内实现：token 估算、实际用量读取与上下文窗口查询都在本插件内完成。
+#[derive(Clone)]
+pub struct ContextTokenMeter {
+    attachments: Attachments,
+    /// 本地 BPE tokenizer：`None` 表示只走采样加权粗估（对照/测试路径）。
+    tokenizer: Option<Arc<LocalTokenizer>>,
+    /// 根访问视图：跨 apply 代次有效，窗口/上限与会话模型都在调用时经它解析。
+    root: Option<Context>,
+}
+
+impl Default for ContextTokenMeter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Debug for ContextTokenMeter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ContextTokenMeter")
+            .field("tokenizer", &self.tokenizer)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AttachmentEstimator for ContextTokenMeter {
+    fn estimate(
+        &self,
+        attachment: &AttachmentMessage,
+        text_estimator: &TextEstimator<'_>,
+    ) -> Result<TokenEstimate, MeterError> {
+        // 图片和文档没有可计数的文本，按保守常量估算。
+        match attachment.subtype.as_str() {
+            "image" | "document" => Ok(TokenEstimate {
+                tokens: OPAQUE_MEDIA_TOKENS,
+                estimator_id: "builtin.opaque-media".into(),
+            }),
+            _ => {
+                if let Some(text) = attachment.content.as_str() {
+                    return Ok(TokenEstimate {
+                        tokens: text_estimator(text)?.tokens,
+                        estimator_id: "text".into(),
+                    });
+                }
+                Ok(TokenEstimate {
+                    tokens: OPAQUE_ATTACHMENT_TOKENS,
+                    estimator_id: "builtin.opaque".into(),
+                })
+            }
+        }
+    }
+}
+
+impl ContextTokenMeter {
+    /// 生产口径：启用内嵌 GLM4 词表的本地精确计数，失败时自动回退采样加权粗估。
+    pub fn new() -> Self {
+        Self {
+            attachments: Attachments::default(),
+            tokenizer: Some(Arc::new(LocalTokenizer::default())),
+            root: None,
+        }
+    }
+
+    /// 只走采样加权粗估的实例：用于对照、测试与"本地词表不可用"的显式装配。
+    pub fn without_tokenizer() -> Self {
+        Self {
+            attachments: Attachments::default(),
+            tokenizer: None,
+            root: None,
+        }
+    }
+
+    /// 绑定根访问视图：窗口/上限与会话模型都在调用时经它解析。
+    pub fn with_root(mut self, root: Context) -> Self {
+        self.root = Some(root);
+        self
+    }
+
+    /// 本地 tokenizer 句柄（诊断用）。
+    pub fn local_tokenizer(&self) -> Option<&LocalTokenizer> {
+        self.tokenizer.as_deref()
+    }
+
+    /// 模型能力声明：先按入参模型查，查不到再按会话当前模型查（`/context` 等入口可能只带
+    /// 占位模型）；两者都不可得时返回 `None`，由调用方回退规则表。
+    fn declared_capabilities(
+        &self,
+        session_id: &SessionId,
+        model: &ModelRef,
+    ) -> Option<ModelCapabilities> {
+        let root = self.root.as_ref()?;
+        model_service::capabilities(root, model).or_else(|| {
+            model_service::session_model(root, session_id.as_str())
+                .and_then(|model| model_service::capabilities(root, &model))
+        })
+    }
+
+    /// 文本 token 计数：该模型的本地词表可用时精确计数，否则回退采样加权粗估。
+    fn text_tokens(&self, model: &ModelRef, text: &str) -> u64 {
+        match self
+            .tokenizer
+            .as_ref()
+            .and_then(|tokenizer| tokenizer.count(model, text))
+        {
+            Some(tokens) => tokens,
+            None => estimate_token_count_local(text, None),
+        }
+    }
+
+    /// 单块的计数：文本/思考走精确计数链，工具调用带上工具名前缀，工具结果递归折算，
+    /// image/document 走保守常量。
+    pub(super) fn block_tokens(&self, model: &ModelRef, block: &MessageBlock) -> u64 {
+        let count_text = |text: &str| self.text_tokens(model, text);
+        match block {
+            MessageBlock::Text { text } | MessageBlock::Thinking { thinking: text } => {
+                self.text_tokens(model, text)
+            }
+            MessageBlock::ToolUse { name, input, .. } => {
+                self.text_tokens(model, &format!("{name}{input}"))
+            }
+            MessageBlock::ToolResult { content, .. } => tool_result_tokens(content, &count_text),
+            MessageBlock::Image { value: _ } | MessageBlock::Document { value: _ } => {
+                OPAQUE_MEDIA_TOKENS
+            }
+        }
+    }
+
+    /// 附件消息：按 `subtype` 查注册表，命中走专属预估；未注册或预估失败时按元数据的 JSON 折算。
+    fn provider_message_tokens(
+        &self,
+        model: &ModelRef,
+        attachment: &AttachmentMessage,
+        count_text: &dyn Fn(&str) -> u64,
+    ) -> u64 {
+        let value = AttachmentMessage::new(attachment.subtype.clone(), attachment.content.clone());
+        match self.estimate_attachment(&value, model) {
+            Ok(estimate) => estimate.tokens,
+            // 未注册或专属预估失败：按元数据的 JSON 折算，属于正常回退，不记日志。
+            Err(_) => attachment_value_tokens(&attachment.content, count_text),
+        }
+    }
+
+    /// 单条消息的计数：会话消息逐块折算后求和，附件消息按元数据折算（AR-ECOM-R02）。
+    pub(super) fn message_tokens(&self, model: &ModelRef, message: &Message) -> u64 {
+        let count_text = |text: &str| self.text_tokens(model, text);
+        message
+            .blocks()
+            .iter()
+            .map(|block| self.block_tokens(model, block))
+            .chain(
+                message
+                    .provider()
+                    .map(|provider| self.provider_message_tokens(model, provider, &count_text)),
+            )
+            .sum()
+    }
+    /// 消息序列级计数：逐消息分派求和（AR-ECOM-R02）。
+    pub(super) fn rough_token_count_estimation_for_messages(
+        &self,
+        model: &ModelRef,
+        messages: &[Message],
+    ) -> u64 {
+        messages
+            .iter()
+            .map(|message| self.message_tokens(model, message))
+            .sum()
+    }
+
+    /// 工具定义的 token：空清单直接计 0，避免序列化出的 `[]` 产生结构字符噪声。
+    pub(super) fn tools_tokens(
+        &self,
+        tools: &[ToolSchema],
+        model: &ModelRef,
+    ) -> Result<u64, MeterError> {
+        if tools.is_empty() {
+            return Ok(0);
+        }
+        let definitions = tools
+            .iter()
+            .map(|tool| {
+                serde_json::json!({
+                    "name": tool.name,
+                    "description": tool.description,
+                    "input_schema": tool.input_schema,
+                })
+            })
+            .collect::<Vec<_>>();
+        let serialized = serde_json::to_string(&definitions).unwrap_or_default();
+        Ok(self.text_tokens(model, &serialized))
+    }
+
+    /// 附件类型专属预估的注册表条目。
+    fn estimator(&self, attachment_type: &str) -> Option<Arc<dyn AttachmentEstimator>> {
+        self.attachments
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(attachment_type)
+            .cloned()
+    }
+}
+
+impl ContextTokenMeterApi for ContextTokenMeter {
+    fn get_token(
+        &self,
+        session_id: &SessionId,
+        messages: &[Message],
+        tools: &[ToolSchema],
+        model: &ModelRef,
+        input_only: bool,
+    ) -> Result<u64, MeterError> {
+        // TODO(design): `pre/context-usage` / `post/context-usage` 的 waterfall 分发尚未接线——
+        // 本入口在契约层是同步方法，而 Cordis 同步查询只接受同步订阅方；待契约改为异步后接入。
+        Ok(self
+            .estimate_breakdown(session_id, messages, tools, model, input_only)?
+            .total_tokens)
+    }
+
+    fn estimate_text(&self, text: &str, model: &ModelRef) -> Result<u64, MeterError> {
+        Ok(self.text_tokens(model, text))
+    }
+
+    fn estimate_messages(&self, messages: &[Message], model: &ModelRef) -> Result<u64, MeterError> {
+        Ok(self.rough_token_count_estimation_for_messages(model, messages))
+    }
+
+    fn estimate_tools(&self, tools: &[ToolSchema], model: &ModelRef) -> Result<u64, MeterError> {
+        self.tools_tokens(tools, model)
+    }
+
+    fn estimate_attachment(
+        &self,
+        attachment: &AttachmentMessage,
+        model: &ModelRef,
+    ) -> Result<TokenEstimate, MeterError> {
+        let key = attachment.subtype.as_str();
+        let text_estimator: &TextEstimator<'_> = &|text: &str| {
+            Ok(TokenEstimate {
+                tokens: self.text_tokens(model, text),
+                estimator_id: "text".into(),
+            })
+        };
+        match self.estimator(&key) {
+            Some(estimator) => estimator.estimate(attachment, text_estimator),
+            None => <Self as AttachmentEstimator>::estimate(self, attachment, text_estimator),
+        }
+    }
+
+    fn get_last_api_usage(
+        &self,
+        _session_id: &SessionId,
+        messages: &[Message],
+    ) -> Result<Option<NormalizedTokenUsage>, MeterError> {
+        // 压缩边界之前的历史不再属于当前上下文：回溯到边界即停止；
+        // 摘要消息记录的绝对 usage 与对尾部旧锚点的修正量一并计入。
+        Ok(Self::last_api_usage(messages))
+    }
+
+    fn get_effective_context_window_size(
+        &self,
+        session_id: &SessionId,
+        model: &ModelRef,
+    ) -> Result<ContextWindowLimits, MeterError> {
+        let declared = self.declared_capabilities(session_id, model);
+        // 每次请求都会查询窗口，解析结果是返回值而不是事件，不记日志。
+        Ok(resolve_window_limits(declared.as_ref(), model))
+    }
+
+    fn register_attachment_estimate(
+        &self,
+        attachment_type: &str,
+        estimator: Box<dyn AttachmentEstimator>,
+    ) -> Result<(), MeterError> {
+        let mut attachments = self
+            .attachments
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if attachments.contains_key(attachment_type) {
+            return Err(MeterError::AlreadyRegistered);
+        }
+        attachments.insert(attachment_type.to_owned(), Arc::from(estimator));
+        Ok(())
+    }
+
+    fn get_token_category(
+        &self,
+        _session_id: &SessionId,
+        category: TokenCategory,
+        opts: &CategoryOpts,
+    ) -> Result<u64, MeterError> {
+        match category {
+            TokenCategory::Tools => self.tools_tokens(&opts.tools, &opts.model),
+            // 依赖其他业务域的分类不在这里取数：skill / agents / memory 的明细由各自业务域在
+            // `post/context/analyze` 上回填，context 侧按明细汇总分类值（见 `report.rs` 的
+            // `DETAIL_CATEGORY_SPECS`）。本插件不反向依赖技能、子代理或记忆插件。
+            other => Err(MeterError::EstimateFailed(format!(
+                "token category {other:?} is filled by its domain via post/context/analyze"
+            ))),
+        }
+    }
+
+    fn get_token_details(
+        &self,
+        _session_id: &SessionId,
+        _model: &ModelRef,
+    ) -> Result<TokenDetails, MeterError> {
+        // 明细由各业务域经 `post/context/analyze` 回填；本插件只给空种子，避免把「没有订阅方」
+        // 误报成明细查询失败。
+        Ok(TokenDetails::default())
+    }
+
+    fn count_tokens_via_api(
+        &self,
+        _session_id: &SessionId,
+        _messages: &[Message],
+        _tools: Option<&[ToolSchema]>,
+    ) -> Result<u64, CountTokensError> {
+        // TODO(design): countTokens API 本体属 llm 域（providers），模型域尚未提供该接口；
+        // 不可用时调用方回退 estimate_*（本地 BPE 优先、采样加权兜底），不逐次记日志。
+        Err(CountTokensError::ApiUnavailable)
+    }
+}
+
+/// 窗口与输入/输出上限的解析顺序：模型能力声明 → 模型族规则表 → 默认保守窗口。
+///
+/// 声明里只给了窗口没给上限时，输入上限取窗口本身，输出上限按"窗口 1/4、绝对 32k"封顶，
+/// 避免把保留窗口吃满；模型族表只作为没有声明时的兜底。
+fn resolve_window_limits(
+    declared: Option<&ModelCapabilities>,
+    model: &ModelRef,
+) -> ContextWindowLimits {
+    let context_window = declared
+        .and_then(|capabilities| capabilities.context_window)
+        .filter(|size| *size > 0)
+        .map(u64::from)
+        .unwrap_or_else(|| {
+            let id = model.model_id.to_ascii_lowercase();
+            WINDOW_RULES
+                .iter()
+                .find(|(family, _)| id.contains(family))
+                .map_or(DEFAULT_CONTEXT_WINDOW, |(_, window)| *window)
+        });
+    let max_input = declared
+        .and_then(|capabilities| capabilities.max_input_tokens)
+        .filter(|size| *size > 0)
+        .map(u64::from)
+        .unwrap_or(context_window);
+    let max_output = declared
+        .and_then(|capabilities| capabilities.max_output_tokens)
+        .filter(|size| *size > 0)
+        .map(u64::from)
+        .unwrap_or_else(|| (context_window / MAX_OUTPUT_RATIO).min(MAX_OUTPUT_CAP));
+    ContextWindowLimits {
+        context_window,
+        max_input,
+        max_output,
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../tests/unit/codeagent/context_token_meter/window_tests.rs"]
+mod window_tests;

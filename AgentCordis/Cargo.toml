@@ -1,0 +1,12 @@
+[workspace]
+resolver = "3"
+members = [
+    "examples/plugins/cordis-plugin",
+    "examples/plugins/cordis-plugin/contracts",
+    "examples/plugins/cordis-hotplug",
+    "crates/cordis-plugin-sdk",
+    "crates/cordis-loader",
+    "crates/cordis-rs",
+    "crates/cordis-build",
+    "examples/plugins/cordis-static-plan",
+]

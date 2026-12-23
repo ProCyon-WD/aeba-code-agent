@@ -1,0 +1,55 @@
+name: Cordis native contracts
+
+on:
+  pull_request:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    timeout-minutes: 60
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: rustup update stable --no-self-update
+      - run: rustup component add clippy rustfmt
+      - name: Run blocking native regression checks
+        run: python -B scripts/run_cordis_ci.py --suite native
+      - name: Upload native regression diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cordis-native-${{ matrix.os }}
+          path: tmp/cordis-ci/
+          if-no-files-found: ignore
+
+  pinned-ts-adapter:
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: rustup update stable --no-self-update
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Run blocking TS comparison
+        run: python -B scripts/run_cordis_ci.py --suite ts
+      - name: Upload temporary comparison results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cordis-ts-comparison
+          path: tmp/cordis-ci/
+          if-no-files-found: ignore

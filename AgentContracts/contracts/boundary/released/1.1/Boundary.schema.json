@@ -1,0 +1,448 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeagent/schemas/boundary/Boundary.schema.json",
+  "title": "Boundary",
+  "description": "边界契约 C-B 的索引：内核与插件宿主单元之间的 JSON-RPC 2.0 消息。本目录的 schema 是唯一来源，Rust 与 TS 两侧的类型由生成器产出。方法与事件按字符串登记在 x-cordis-methods、x-cordis-events（事件按承载它的方法分为 hook/invoke 的 event 与 event/notify 的 type），SDK 反向调用方法登记在 x-cordis-sdk-methods，开放枚举的回退值写在 x-cordis-unknown，上游 payload 标 x-cordis-layer: upstream。方法登记的 required 表示对端必须实现；新增 required 为 false 的方法按次版本处理，调用方先查对端握手时声明的 methods。",
+  "$ref": "JsonRpcFrame.schema.json",
+  "x-cordis-protocol-version": "1.1",
+  "x-cordis-frame-limit-bytes": 16777216,
+  "x-cordis-methods": [
+    {
+      "direction": "kernel-to-unit",
+      "kind": "request",
+      "name": "unit/initialize",
+      "params": "InitializeParams",
+      "result": "InitializeResult",
+      "required": true
+    },
+    {
+      "direction": "kernel-to-unit",
+      "kind": "request",
+      "name": "unit/shutdown",
+      "params": "UnitShutdownParams",
+      "result": null,
+      "required": true
+    },
+    {
+      "direction": "kernel-to-unit",
+      "kind": "request",
+      "name": "plugin/load",
+      "params": "PluginLoadRequest",
+      "result": "PluginLoadResponse",
+      "required": true
+    },
+    {
+      "direction": "kernel-to-unit",
+      "kind": "request",
+      "name": "plugin/unload",
+      "params": "PluginUnloadRequest",
+      "result": null,
+      "required": true
+    },
+    {
+      "direction": "kernel-to-unit",
+      "kind": "request",
+      "name": "hook/invoke",
+      "params": "HookInvokeRequest",
+      "result": "HookInvokeResponse",
+      "required": true
+    },
+    {
+      "direction": "kernel-to-unit",
+      "kind": "request",
+      "name": "tool/execute",
+      "params": "ToolExecuteRequest",
+      "result": "ToolExecuteResponse",
+      "required": true
+    },
+    {
+      "direction": "kernel-to-unit",
+      "kind": "notification",
+      "name": "event/notify",
+      "params": "EventNotify",
+      "result": null,
+      "required": true
+    },
+    {
+      "direction": "kernel-to-unit",
+      "kind": "notification",
+      "name": "event/truncated",
+      "params": "EventTruncated",
+      "result": null,
+      "required": true
+    },
+    {
+      "direction": "kernel-to-unit",
+      "kind": "notification",
+      "name": "event/replay_complete",
+      "params": null,
+      "result": null,
+      "required": true
+    },
+    {
+      "direction": "kernel-to-unit",
+      "kind": "notification",
+      "name": "service/result",
+      "params": "ServiceResult",
+      "result": null,
+      "required": true
+    },
+    {
+      "direction": "both",
+      "kind": "notification",
+      "name": "signal/abort",
+      "params": "AbortRequest",
+      "result": null,
+      "required": true
+    },
+    {
+      "direction": "unit-to-kernel",
+      "kind": "notification",
+      "name": "manifest/report",
+      "params": "ManifestReport",
+      "result": null,
+      "required": true
+    },
+    {
+      "direction": "unit-to-kernel",
+      "kind": "notification",
+      "name": "report/capability",
+      "params": "CapabilityReport",
+      "result": null,
+      "required": true
+    },
+    {
+      "direction": "unit-to-kernel",
+      "kind": "notification",
+      "name": "worker/rebuilt",
+      "params": "WorkerRebuilt",
+      "result": null,
+      "required": true
+    },
+    {
+      "direction": "unit-to-kernel",
+      "kind": "notification",
+      "name": "event/ack",
+      "params": "EventAck",
+      "result": null,
+      "required": true
+    },
+    {
+      "direction": "unit-to-kernel",
+      "kind": "notification",
+      "name": "service/call",
+      "params": "ServiceCall",
+      "result": null,
+      "required": true
+    }
+  ],
+  "x-cordis-events": [
+    {
+      "name": "chat/headers",
+      "method": "hook/invoke"
+    },
+    {
+      "name": "chat/message",
+      "method": "hook/invoke"
+    },
+    {
+      "name": "chat/params",
+      "method": "hook/invoke"
+    },
+    {
+      "name": "chat/system",
+      "method": "hook/invoke"
+    },
+    {
+      "name": "commands/definitions",
+      "method": "hook/invoke"
+    },
+    {
+      "name": "commands/execute",
+      "method": "hook/invoke"
+    },
+    {
+      "name": "session/compact",
+      "method": "hook/invoke"
+    },
+    {
+      "name": "session/info",
+      "method": "hook/invoke"
+    },
+    {
+      "name": "shell/env",
+      "method": "hook/invoke"
+    },
+    {
+      "name": "subagent/execute",
+      "method": "hook/invoke"
+    },
+    {
+      "name": "text/complete",
+      "method": "hook/invoke"
+    },
+    {
+      "name": "tools/call",
+      "method": "hook/invoke"
+    },
+    {
+      "name": "tools/definition",
+      "method": "hook/invoke"
+    },
+    {
+      "name": "tools/permission",
+      "method": "hook/invoke"
+    },
+    {
+      "name": "message.created",
+      "method": "event/notify"
+    },
+    {
+      "name": "session.created",
+      "method": "event/notify"
+    },
+    {
+      "name": "session.goal.updated",
+      "method": "event/notify"
+    },
+    {
+      "name": "tool.execute.result",
+      "method": "event/notify"
+    },
+    {
+      "name": "subagent/start",
+      "method": "hook/invoke"
+    },
+    {
+      "name": "installation.updated",
+      "method": "event/notify"
+    },
+    {
+      "name": "session.updated",
+      "method": "event/notify"
+    },
+    {
+      "name": "session.deleted",
+      "method": "event/notify"
+    },
+    {
+      "name": "session.status",
+      "method": "event/notify"
+    },
+    {
+      "name": "session.idle",
+      "method": "event/notify"
+    },
+    {
+      "name": "session.compacted",
+      "method": "event/notify"
+    },
+    {
+      "name": "session.error",
+      "method": "event/notify"
+    },
+    {
+      "name": "message.updated",
+      "method": "event/notify"
+    },
+    {
+      "name": "message.removed",
+      "method": "event/notify"
+    },
+    {
+      "name": "message.part.delta",
+      "method": "event/notify"
+    },
+    {
+      "name": "message.part.updated",
+      "method": "event/notify"
+    },
+    {
+      "name": "message.part.removed",
+      "method": "event/notify"
+    },
+    {
+      "name": "permission.asked",
+      "method": "event/notify"
+    },
+    {
+      "name": "permission.replied",
+      "method": "event/notify"
+    },
+    {
+      "name": "permission.updated",
+      "method": "event/notify"
+    },
+    {
+      "name": "file.edited",
+      "method": "event/notify"
+    },
+    {
+      "name": "file.watcher.updated",
+      "method": "event/notify"
+    },
+    {
+      "name": "todo.updated",
+      "method": "event/notify"
+    },
+    {
+      "name": "command.executed",
+      "method": "event/notify"
+    }
+  ],
+  "x-cordis-capability-reasons": [
+    {
+      "name": "frame.stale",
+      "description": "按插件合并统计已放弃回调发出的反向请求。"
+    },
+    {
+      "name": "budget.wall_clock",
+      "description": "由内核按请求统计 hook 墙钟到期。"
+    },
+    {
+      "name": "plugin.disabled",
+      "description": "同一插件被记嫌疑达到停用次数。"
+    },
+    {
+      "name": "worker.rebuilt",
+      "description": "内核收到 worker/rebuilt 后记录，按消息来源归属单元并计入适用的重启闸门。"
+    },
+    {
+      "name": "unit.crash_loop",
+      "description": "单元达到重启闸门次数，由内核停止并报告。"
+    }
+  ],
+  "x-cordis-error-codes": [
+    {
+      "code": -32000,
+      "meaning": "插件执行或 Worker 启动失败",
+      "name": "PluginFailed",
+      "reasons": [
+        "worker.start_failed",
+        "plugin.failed"
+      ]
+    },
+    {
+      "code": -32001,
+      "meaning": "握手时协议版本没有交集，data 带双方的版本清单",
+      "name": "ProtocolMismatch",
+      "reasons": [
+        "unit.protocol_mismatch"
+      ]
+    },
+    {
+      "code": -32002,
+      "meaning": "握手时对端缺必需的方法，data.missing 列出缺少的方法",
+      "name": "MethodMissing",
+      "reasons": [
+        "unit.method_missing"
+      ]
+    },
+    {
+      "code": -32003,
+      "meaning": "请求被拒绝，data.code 给出原因",
+      "name": "Denied",
+      "reasons": [
+        "unit.not_ready",
+        "budget.inflight",
+        "service.not_offered",
+        "grant.missing",
+        "settings.out_of_scope",
+        "session.out_of_scope",
+        "budget.next_limit",
+        "next.concurrent",
+        "budget.nesting_depth",
+        "event.not_emittable",
+        "plugin.protected",
+        "isolate.denied"
+      ]
+    },
+    {
+      "code": -32004,
+      "meaning": "请求过期或单元内执行方已不在",
+      "name": "Stale",
+      "reasons": [
+        "object.stale",
+        "frame.stale",
+        "call.aborted",
+        "worker.gone",
+        "budget.wall_clock"
+      ]
+    },
+    {
+      "code": -32005,
+      "meaning": "hook/next 继续的内层链抛错",
+      "name": "ChainError",
+      "reasons": [
+        "chain.thrown"
+      ]
+    },
+    {
+      "code": -32600,
+      "meaning": "消息不符合 JSON-RPC 2.0 的格式，或请求帧超过单帧上限（data 带 limitBytes 与 readBytes）",
+      "name": "InvalidRequest",
+      "reasons": [
+        "protocol.invalid_request",
+        "protocol.frame_too_large"
+      ]
+    },
+    {
+      "code": -32601,
+      "meaning": "方法不存在",
+      "name": "MethodNotFound",
+      "reasons": [
+        "protocol.method_not_found"
+      ]
+    },
+    {
+      "code": -32602,
+      "meaning": "参数不符合选定版本的 schema，含信封多出的字段",
+      "name": "InvalidParams",
+      "reasons": [
+        "protocol.invalid_params",
+        "adapter.unsupported",
+        "unit.already_initialized"
+      ]
+    },
+    {
+      "code": -32603,
+      "meaning": "处理方处理请求时内部出错",
+      "name": "InternalError",
+      "reasons": [
+        "protocol.internal",
+        "protocol.encode"
+      ]
+    },
+    {
+      "code": -32700,
+      "meaning": "帧无法解析为 JSON，回复的 id 为 null",
+      "name": "ParseError",
+      "reasons": [
+        "protocol.parse"
+      ]
+    }
+  ],
+  "x-cordis-sdk-methods": [
+    {
+      "name": "promptAsync"
+    },
+    {
+      "name": "session.fork"
+    },
+    {
+      "name": "create"
+    },
+    {
+      "name": "abort"
+    },
+    {
+      "name": "session.messages"
+    },
+    {
+      "name": "command.list"
+    },
+    {
+      "name": "mcp.status"
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/agent-core-spec",
+    "crates/core-domain-events",
+    "crates/context-management-contracts",
+    "crates/agent-runtime-contracts",
+    "crates/tool-execution-contracts",
+    "crates/model-access-contracts",
+    "crates/configuration-and-feature-flags-contracts",
+    "crates/environment-management-contracts",
+    "crates/identity-and-credentials-contracts",
+    "crates/authorization-and-approval-contracts",
+    "crates/background-jobs-contracts",
+    "crates/task-jobs-contracts",
+    "crates/session-controller-contracts",
+    "crates/observability-service-contracts",
+    "crates/lightweight-memory-monitor-contracts",
+    "crates/storage-contracts",
+    "crates/fs-contracts",
+    "crates/plugin-framework-contracts",
+    "crates/sdk-integration-contracts",
+    "crates/core-contracts",
+    "crates/core-proto",
+    "crates/core-wire",
+    "crates/boundary-wire",
+]
+
+[workspace.dependencies]
+cordis-rs = { git = "ssh://git@gitcode.com/rit-cac/CodeAgent-Cordis.git" }

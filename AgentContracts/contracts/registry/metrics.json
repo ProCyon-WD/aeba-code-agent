@@ -1,0 +1,86 @@
+{
+  "version": "1.1",
+  "metrics": [
+    {
+      "name": "obs.subscriber.error",
+      "kind": "counter",
+      "number": "u64",
+      "unit": "{error}",
+      "description": "Registered current-value callbacks that failed in one collection cycle.",
+      "dimensions": [],
+      "source": "observability_service LLD overview.md 数值表：健康计数字段名"
+    },
+    {
+      "name": "obs.schema.violation",
+      "kind": "counter",
+      "number": "u64",
+      "unit": "{violation}",
+      "description": "Data points rejected or folded for breaking registered dimension rules.",
+      "dimensions": [],
+      "source": "observability_service LLD overview.md 数值表：健康计数字段名"
+    },
+    {
+      "name": "codeagent.process.memory.bytes",
+      "kind": "observable_gauge",
+      "number": "u64",
+      "unit": "By",
+      "description": "Memory of the Core process, split by memory type into resident, peak resident and virtual.",
+      "dimensions": ["memory_type", "runtime", "role"],
+      "source": "lightweight_memory_monitor 详细设计 metric_registration.md 5.4 指标与属性登记"
+    },
+    {
+      "name": "codeagent.process.sessions.active",
+      "kind": "observable_gauge",
+      "number": "u64",
+      "unit": "{session}",
+      "description": "Number of sessions that are active in the Core process at sampling time.",
+      "dimensions": ["runtime", "role"],
+      "source": "lightweight_memory_monitor 详细设计 metric_registration.md 5.4 指标与属性登记"
+    },
+    {
+      "name": "codeagent.process.memory.page_faults",
+      "kind": "observable_gauge",
+      "number": "u64",
+      "unit": "{fault}",
+      "description": "Page faults of the Core process since process start, as one aggregated count.",
+      "dimensions": ["runtime", "role"],
+      "source": "lightweight_memory_monitor 详细设计 metric_registration.md 5.4 指标与属性登记"
+    },
+    {
+      "name": "codeagent.process.memory.lifecycle.bytes",
+      "kind": "observable_gauge",
+      "number": "u64",
+      "unit": "By",
+      "description": "Memory of the Core process at a plugin lifecycle boundary, split by memory type.",
+      "dimensions": ["memory_type", "runtime", "role", "trigger"],
+      "source": "lightweight_memory_monitor 详细设计 metric_registration.md 5.4 指标与属性登记"
+    },
+    {
+      "name": "codeagent.process.sessions.lifecycle.active",
+      "kind": "observable_gauge",
+      "number": "u64",
+      "unit": "{session}",
+      "description": "Number of active sessions at a plugin lifecycle boundary.",
+      "dimensions": ["runtime", "role", "trigger"],
+      "source": "lightweight_memory_monitor 详细设计 metric_registration.md 5.4 指标与属性登记"
+    },
+    {
+      "name": "codeagent.process.memory.lifecycle.page_faults",
+      "kind": "observable_gauge",
+      "number": "u64",
+      "unit": "{fault}",
+      "description": "Aggregated page faults of the Core process at a plugin lifecycle boundary.",
+      "dimensions": ["runtime", "role", "trigger"],
+      "source": "lightweight_memory_monitor 详细设计 metric_registration.md 5.4 指标与属性登记"
+    },
+    {
+      "name": "codeagent.process.uptime.seconds",
+      "kind": "observable_gauge",
+      "number": "f64",
+      "unit": "s",
+      "description": "Seconds elapsed from process start to the plugin lifecycle boundary.",
+      "dimensions": ["runtime", "role", "trigger"],
+      "source": "lightweight_memory_monitor 详细设计 metric_registration.md 5.4 指标与属性登记"
+    }
+  ]
+}

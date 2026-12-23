@@ -1,0 +1,284 @@
+//! 每个 Turn 绑定同一组模型描述、工具路由和已验证实例租约。
+
+use super::{
+    super::{SchedulerSettings, supervise},
+    DispatchRuntime, RenewalBinding, matches_binding, renewal_binding,
+};
+use crate::mock_runtime::agent_loop::{
+    ApprovalCapability, Budget, CheckpointSealKey, KernelLimits, KernelModelProvider,
+    KernelTextGateway, TextOperation, TextProviderIdentity, TextToolCall, TextToolOutcome,
+};
+use crate::{
+    ServerState, VerifiedWorkerTextTool, WasiTextCatalog, WasiTextGateway, WorkerTextGateway,
+    approval::renewal::Renewal,
+    compose_fingerprints,
+    service::{
+        plugin_admin_runtime::PluginAdminRuntime,
+        wasi_online::{WasiOnline, WasiSnapshot},
+    },
+    turn_runner::{TurnRunner, TurnRunnerError},
+};
+use agent_runtime_contracts::TurnProviderBinding;
+use codeagent_plugin_model_providers::LoopbackModelService;
+use codeagent_plugin_session_management::storage::ApprovalRenewalReceipt;
+use core_contracts::{ApprovalId, CallContext, ErrorCategory};
+use std::io;
+use tokio::sync::watch;
+
+pub(crate) struct OnlineDispatch<G> {
+    pub(crate) base_provider: LoopbackModelService,
+    pub(crate) base_gateway: G,
+    pub(crate) base_fingerprint: Option<[u8; 32]>,
+    pub(crate) worker: Option<PluginAdminRuntime>,
+    pub(crate) wasi: Option<WasiOnline>,
+    pub(crate) gated_operations: Vec<TextOperation>,
+    pub(crate) checkpoint_key: Option<CheckpointSealKey>,
+    pub(crate) settings: SchedulerSettings,
+}
+
+impl<G: KernelTextGateway> OnlineDispatch<G> {
+    pub(crate) fn admission_identity(&self) -> Option<TextProviderIdentity> {
+        self.select(None, false)?
+            .provider
+            .approval_provider_identity()
+    }
+
+    pub(crate) async fn run(
+        &self,
+        state: ServerState,
+        maintenance_dispatch: Option<crate::scheduler::MaintenanceDispatch>,
+        shutdown: watch::Receiver<bool>,
+    ) -> io::Result<()> {
+        supervise(
+            state,
+            maintenance_dispatch.as_ref(),
+            self.settings,
+            self.checkpoint_key.as_ref(),
+            shutdown,
+            self,
+        )
+        .await
+    }
+
+    fn snapshot(&self, worker: Option<WorkerSelection>, wasi: WasiSnapshot) -> DispatchSnapshot {
+        let base = self
+            .base_provider
+            .clone()
+            .with_text_tools(wasi.tools.operations().collect());
+        let worker = worker.map(|WorkerSelection::Tool(tool)| tool);
+        DispatchSnapshot {
+            provider: snapshot_provider(
+                &base,
+                worker
+                    .as_ref()
+                    .map(|worker| (worker.operation(), worker.fingerprint())),
+                self.base_fingerprint,
+                wasi.tools.fingerprint(),
+            ),
+            worker,
+            wasi_tools: wasi.tools,
+        }
+    }
+
+    fn routing_available(&self) -> bool {
+        self.base_provider.is_active()
+            && self
+                .worker
+                .as_ref()
+                .is_none_or(PluginAdminRuntime::manager_available)
+            && self.wasi.as_ref().is_none_or(WasiOnline::manager_available)
+    }
+
+    fn select(
+        &self,
+        pinned: Option<&TurnProviderBinding>,
+        continuing_approval: bool,
+    ) -> Option<DispatchSnapshot> {
+        if !self.routing_available() {
+            return None;
+        }
+        let (active, previous) = self
+            .worker
+            .as_ref()
+            .map_or_else(Default::default, WorkerSelection::candidates);
+        let selected = if let Some(pinned) = pinned {
+            let wasm = self
+                .wasi
+                .as_ref()
+                .map_or_else(|| vec![WasiSnapshot::default()], WasiOnline::candidates);
+            select_pinned_snapshot([active, previous], wasm, pinned, |worker, wasi| {
+                self.snapshot(worker, wasi)
+            })
+        } else {
+            // 无绑定的旧审批只尝试无 Worker 的旧配置，签名检查点仍需校验。
+            if continuing_approval {
+                Some(self.snapshot(None, WasiSnapshot::default()))
+            } else {
+                let wasi = self
+                    .wasi
+                    .as_ref()
+                    .map_or_else(WasiSnapshot::default, WasiOnline::active);
+                Some(self.snapshot(active, wasi))
+            }
+        };
+        self.routing_available().then_some(selected).flatten()
+    }
+
+    fn runner<'a, P: KernelModelProvider, T: KernelTextGateway>(
+        &self,
+        state: &ServerState,
+        provider: &'a P,
+        gateway: &'a T,
+    ) -> Result<TurnRunner<'a, P, T>, TurnRunnerError> {
+        let mut runner = state.turn_runner(provider, gateway)?;
+        if let Some(key) = &self.checkpoint_key {
+            runner = runner.with_checkpoint_key(key);
+        }
+        Ok(runner)
+    }
+
+    fn gateway(
+        &self,
+        worker: Option<VerifiedWorkerTextTool>,
+        wasi_tools: WasiTextCatalog,
+    ) -> WorkerTextGateway<WasiTextGateway<ToolFallback<'_, G>>> {
+        WorkerTextGateway::new(
+            WasiTextGateway::new(
+                ToolFallback {
+                    base: &self.base_gateway,
+                    operations: &self.gated_operations,
+                },
+                wasi_tools,
+            ),
+            worker,
+        )
+    }
+}
+
+#[derive(Clone)]
+enum WorkerSelection {
+    Tool(VerifiedWorkerTextTool),
+}
+
+impl WorkerSelection {
+    fn candidates(runtime: &PluginAdminRuntime) -> (Option<Self>, Option<Self>) {
+        let (current, previous) = runtime.text_tool_candidates();
+        (current.map(Self::Tool), previous.map(Self::Tool))
+    }
+}
+
+fn select_pinned_snapshot<W: Clone>(
+    workers: [Option<W>; 2],
+    wasm: Vec<WasiSnapshot>,
+    pinned: &TurnProviderBinding,
+    assemble: impl Fn(Option<W>, WasiSnapshot) -> DispatchSnapshot,
+) -> Option<DispatchSnapshot> {
+    // 完整配置指纹匹配后才选择快照，快照持有该版本的实例租约。
+    wasm.into_iter().find_map(|wasi| {
+        workers
+            .iter()
+            .flatten()
+            .cloned()
+            .map(Some)
+            .chain([None])
+            .map(|worker| assemble(worker, wasi.clone()))
+            .find(|candidate| candidate.matches(pinned))
+    })
+}
+
+fn snapshot_provider(
+    base: &LoopbackModelService,
+    worker: Option<(TextOperation, [u8; 32])>,
+    static_tools: Option<[u8; 32]>,
+    wasi_tools: Option<[u8; 32]>,
+) -> LoopbackModelService {
+    let mut provider = base.clone();
+    if let Some((operation, _)) = worker {
+        provider = provider.with_text_tools(vec![operation]);
+    }
+    let tool = compose_fingerprints(
+        wasi_tools,
+        compose_fingerprints(static_tools, worker.map(|(_, digest)| digest)),
+    );
+    provider.with_dispatch_fingerprint(tool)
+}
+
+impl<G: KernelTextGateway> DispatchRuntime for OnlineDispatch<G> {
+    async fn renew(
+        &self,
+        state: &ServerState,
+        command: Renewal,
+        limits: KernelLimits,
+        shutdown: watch::Receiver<bool>,
+    ) -> Result<ApprovalRenewalReceipt, TurnRunnerError> {
+        let (command, pinned) = match renewal_binding(state, command).await? {
+            RenewalBinding::Replay(receipt) => return Ok(receipt),
+            RenewalBinding::Fresh(command, pinned, _) => (command, pinned),
+        };
+        let snapshot = self
+            .select(pinned.as_ref(), true)
+            .ok_or(TurnRunnerError::PinnedRouteUnavailable)?;
+        let gateway = self.gateway(snapshot.worker, snapshot.wasi_tools);
+        self.runner(state, &snapshot.provider, &gateway)?
+            .renew(state, command, limits, shutdown)
+            .await
+    }
+}
+
+struct DispatchSnapshot {
+    provider: LoopbackModelService,
+    worker: Option<VerifiedWorkerTextTool>,
+    wasi_tools: WasiTextCatalog,
+}
+
+impl DispatchSnapshot {
+    fn matches(&self, pin: &TurnProviderBinding) -> bool {
+        matches_binding(&self.provider, pin)
+    }
+}
+
+struct ToolFallback<'a, G> {
+    base: &'a G,
+    operations: &'a [TextOperation],
+}
+
+impl<G: KernelTextGateway> KernelTextGateway for ToolFallback<'_, G> {
+    fn approval_capability(
+        &self,
+        call: &TextToolCall,
+        context: &CallContext,
+    ) -> Option<ApprovalCapability> {
+        (!self.operations.contains(&call.operation))
+            .then(|| self.base.approval_capability(call, context))
+            .flatten()
+    }
+
+    async fn invoke(
+        &self,
+        call: &TextToolCall,
+        approval: Option<&ApprovalId>,
+        context: CallContext,
+    ) -> Result<TextToolOutcome, ErrorCategory> {
+        if self.operations.contains(&call.operation) {
+            return Ok(TextToolOutcome::Denied);
+        }
+        self.base.invoke(call, approval, context).await
+    }
+
+    async fn invoke_for_turn(
+        &self,
+        call: &TextToolCall,
+        approval: Option<&ApprovalId>,
+        context: CallContext,
+        version: i64,
+        budget: Budget,
+    ) -> Result<TextToolOutcome, ErrorCategory> {
+        if self.operations.contains(&call.operation) {
+            // 显式停用的操作也不能落到其他静态提供者。
+            return Ok(TextToolOutcome::Denied);
+        }
+        self.base
+            .invoke_for_turn(call, approval, context, version, budget)
+            .await
+    }
+}

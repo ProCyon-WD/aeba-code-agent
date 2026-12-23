@@ -1,0 +1,38 @@
+{
+  "$id": "https://codeagent/schemas/codeagent/v1/client/SubmitTurnRequest.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SubmitTurnRequest",
+  "version": "1.0.0",
+  "description": "提交 Turn 的 HTTP 请求正文。Session 标识由路径提供。",
+  "type": "object",
+  "required": ["request_id", "idempotency_key", "input"],
+  "properties": {
+    "request_id": { "type": "string", "minLength": 1 },
+    "idempotency_key": { "type": "string", "minLength": 1 },
+    "input": { "type": "string", "minLength": 1 },
+    "branch_id": { "type": ["string", "null"], "minLength": 1 },
+    "model": {
+      "oneOf": [
+        { "$ref": "#/$defs/model_reference" },
+        { "type": "null" }
+      ]
+    },
+    "client_capabilities": { "type": "array", "items": { "type": "string" } }
+  },
+  "$defs": {
+    "model_reference": {
+      "type": "object",
+      "required": ["provider_id", "model_id"],
+      "properties": {
+        "provider_id": { "type": "string", "minLength": 1 },
+        "model_id": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "x-codeagent-compatibility": {
+    "additive_fields_optional": true,
+    "breaking_fields_require_major": true
+  }
+}

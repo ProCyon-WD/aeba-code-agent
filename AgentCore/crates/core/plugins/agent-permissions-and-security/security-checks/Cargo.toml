@@ -1,0 +1,37 @@
+
+[ "package" ]
+"name" = "codeagent-plugin-security-checks"
+"version" = "0.1.0"
+"edition" = "2024"
+"license" = "MIT"
+
+[ "package"."metadata" ]
+
+[ "package"."metadata"."codeagent" ]
+"domain" = "agent-permissions-and-security"
+"plugin_id" = "security_checks"
+"logical_plugins" = ["security_checks"]
+"source_components" = ["agent-plugins-policy"]
+
+[ "dependencies" ]
+
+[ "dependencies"."core-contracts" ]
+"workspace" = true
+
+[ "dependencies"."authorization-and-approval-contracts" ]
+"workspace" = true
+
+[ "dependencies"."thiserror" ]
+"version" = "2"
+
+[ "dependencies"."cordis-plugin-sdk" ]
+"workspace" = true
+
+[ "dev-dependencies" ]
+
+[ "dev-dependencies"."tokio" ]
+"version" = "1"
+"features" = ["macros", "rt"]
+
+[ "dependencies"."core-plugin-catalog" ]
+"path" = "../../../../../crates/core/contracts/core-plugin-catalog"

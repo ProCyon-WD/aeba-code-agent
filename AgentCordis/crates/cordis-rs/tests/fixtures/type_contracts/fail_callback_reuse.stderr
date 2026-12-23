@@ -1,0 +1,15 @@
+error[E0382]: use of moved value: `callback`
+ --> tests/fixtures/type_contracts/fail_callback_reuse.rs:4:10
+  |
+2 | fn reuse<E: Event>(callback: DispatchCallback<E>) {
+  |                    -------- move occurs because `callback` has type `DispatchCallback<E>`, which does not implement the `Copy` trait
+3 |     drop(callback.call());
+  |                   ------ `callback` moved due to this method call
+4 |     drop(callback.call());
+  |          ^^^^^^^^ value used here after move
+  |
+note: `cordis_rs::DispatchCallback::<E>::call` takes ownership of the receiver `self`, which moves `callback`
+ --> src/event/snapshot.rs
+  |
+  |         self,
+  |         ^^^^

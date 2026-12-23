@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeagent/schemas/boundary/EventAck.schema.json",
+  "title": "EventAck",
+  "description": "插件确认已处理到某个事件（单元 → 内核通知）。",
+  "type": "object",
+  "properties": {
+    "cursor": {
+      "description": "已处理到的事件标识。",
+      "type": "string"
+    },
+    "pluginId": {
+      "description": "插件标识。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "pluginId",
+    "cursor"
+  ],
+  "additionalProperties": false
+}

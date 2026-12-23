@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeagent/schemas/boundary/PluginLoadResponse.schema.json",
+  "title": "PluginLoadResponse",
+  "description": "单元对 `plugin/load` 的回复。单元先发 `manifest/report` 再回复，两者走同一条通道，内核按到达顺序处理。",
+  "type": "object",
+  "properties": {
+    "loadSeq": {
+      "description": "单元内的装载序号。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "pluginId": {
+      "description": "插件标识。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "pluginId",
+    "loadSeq"
+  ],
+  "additionalProperties": false
+}

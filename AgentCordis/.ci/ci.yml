@@ -1,0 +1,36 @@
+name: CodeAgent-Cordis
+"on":
+  merge_request: {}
+  push:
+    branches: [master]
+  manual: {}
+runs-on: rust-builder
+
+jobs:
+  regression:
+    steps:
+      - name: Cordis 原生回归
+        run: python3 -B scripts/run_cordis_ci.py --suite native --output tmp/ci/cordis
+        log: cordis-native.log
+
+      - name: Cordis TypeScript 兼容性对照
+        run: bash .ci/with-node.sh python3 -B scripts/run_cordis_ci.py --suite ts --output tmp/ci/cordis
+        log: cordis-ts.log
+
+      # saveLogs 会按目录递归复制。只收集本次检查的日志、摘要及对照结果。
+      - name: 整理回归诊断
+        when: always
+        run: |
+          shopt -s nullglob
+          for suite in tmp/ci/cordis/*/{native,ts}; do
+            dest="tmp/ci/diagnostics/${suite##*/}"
+            mkdir -p "$dest"
+            files=("$suite"/*.log "$suite"/*.json)
+            if ((${#files[@]})); then cp -- "${files[@]}" "$dest/"; fi
+          done
+
+      - uses: saveLogs
+        when: always
+        with:
+          paths: [tmp/ci/diagnostics]
+          if-missing: skip

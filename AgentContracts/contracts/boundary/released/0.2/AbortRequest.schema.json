@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeagent/schemas/boundary/AbortRequest.schema.json",
+  "title": "AbortRequest",
+  "description": "取消一次在途调用（双向通知）。",
+  "type": "object",
+  "properties": {
+    "callId": {
+      "description": "要取消的调用。",
+      "type": "string"
+    },
+    "scope": {
+      "$ref": "#/$defs/AbortScope",
+      "description": "调用所属类别。"
+    }
+  },
+  "required": [
+    "callId",
+    "scope"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "AbortScope": {
+      "description": "调用类别：`hook` hook 调用；`tool` 工具执行；`sdk` SDK 反向调用。",
+      "type": "string",
+      "enum": [
+        "hook",
+        "tool",
+        "sdk"
+      ]
+    }
+  }
+}

@@ -1,0 +1,633 @@
+{
+  "schema_version": 1,
+  "ssot": {
+    "url": "https://gitcode.com/rit-cac/CodeAgentDesign/pull/6",
+    "revision": "eb3476b",
+    "sha256": "10d0c2835f60a8e8c9efb75745891343289e3e83f5b842ba19d0feaa48124ec1"
+  },
+  "scope": "Core directory/crate alignment; cross-repository separation is tracked independently",
+  "plugins": [
+    {
+      "plugin_id": "session_management",
+      "domain": "context-management",
+      "directory": "crates/core/plugins/context-management/session-management",
+      "package": "codeagent-plugin-session-management",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "memory_management",
+      "domain": "context-management",
+      "directory": "crates/core/plugins/context-management/memory-management",
+      "package": "codeagent-plugin-memory-management",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "context_assembly",
+      "domain": "context-management",
+      "directory": "crates/core/plugins/context-management/context-assembly",
+      "package": null,
+      "delivery": "reserved"
+    },
+    {
+      "plugin_id": "model_providers",
+      "domain": "model-management",
+      "directory": "crates/core/plugins/model-management/model-providers",
+      "package": "codeagent-plugin-model-providers",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "model_access",
+      "domain": "model-management",
+      "directory": "crates/core/plugins/model-management/model-access",
+      "package": "codeagent-plugin-model-access",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "tool_runtime",
+      "domain": "tools-and-extensions",
+      "directory": "crates/core/plugins/tools-and-extensions/tool-runtime",
+      "package": "codeagent-plugin-tool-runtime",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "tool_fs",
+      "domain": "tools-and-extensions",
+      "directory": "crates/core/plugins/tools-and-extensions/tool-fs",
+      "package": "codeagent-plugin-tool-fs",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "tool_fs_search",
+      "domain": "tools-and-extensions",
+      "directory": "crates/core/plugins/tools-and-extensions/tool-fs-search",
+      "package": "codeagent-plugin-tool-fs-search",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "tool_shell",
+      "domain": "tools-and-extensions",
+      "directory": "crates/core/plugins/tools-and-extensions/tool-shell",
+      "package": "codeagent-plugin-tool-shell",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "tool_ask_user",
+      "domain": "tools-and-extensions",
+      "directory": "crates/core/plugins/tools-and-extensions/tool-ask-user",
+      "package": "codeagent-plugin-tool-ask-user",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "tool_web",
+      "domain": "tools-and-extensions",
+      "directory": "crates/core/plugins/tools-and-extensions/tool-web",
+      "package": "codeagent-plugin-tool-web",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "web_fetch_http",
+      "domain": "tools-and-extensions",
+      "directory": "crates/core/plugins/tools-and-extensions/web-fetch-http",
+      "package": "codeagent-plugin-web-fetch-http",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "web_search_tencent_cloud",
+      "domain": "tools-and-extensions",
+      "directory": "crates/core/plugins/tools-and-extensions/web-search-tencent-cloud",
+      "package": "codeagent-plugin-web-search-tencent-cloud",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "tool_notebook",
+      "domain": "tools-and-extensions",
+      "directory": "crates/core/plugins/tools-and-extensions/tool-notebook",
+      "package": "codeagent-plugin-tool-notebook",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "tool_lsp",
+      "domain": "tools-and-extensions",
+      "directory": "crates/core/plugins/tools-and-extensions/tool-lsp",
+      "package": "codeagent-plugin-tool-lsp",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "language_service",
+      "domain": "tools-and-extensions",
+      "directory": "crates/core/plugins/tools-and-extensions/language-service",
+      "package": "codeagent-plugin-language-service",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "extension_management",
+      "domain": "tools-and-extensions",
+      "directory": "crates/core/plugins/tools-and-extensions/extension-management",
+      "package": "codeagent-plugin-extension-management",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "ecosystem_compatibility",
+      "domain": "tools-and-extensions",
+      "directory": "crates/core/plugins/tools-and-extensions/ecosystem-compatibility",
+      "package": "codeagent-plugin-ecosystem-compatibility",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "task_management",
+      "domain": "execution-and-scheduling",
+      "directory": "crates/core/plugins/execution-and-scheduling/task-management",
+      "package": null,
+      "delivery": "reserved"
+    },
+    {
+      "plugin_id": "execution_plans",
+      "domain": "execution-and-scheduling",
+      "directory": "crates/core/plugins/execution-and-scheduling/execution-plans",
+      "package": "codeagent-plugin-execution-plans",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "subagent",
+      "domain": "execution-and-scheduling",
+      "directory": "crates/core/plugins/execution-and-scheduling/subagent",
+      "package": "codeagent-plugin-subagent",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "agent_team",
+      "domain": "execution-and-scheduling",
+      "directory": "crates/core/plugins/execution-and-scheduling/agent-team",
+      "package": "codeagent-plugin-agent-team",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "agent_runtime",
+      "domain": "execution-and-scheduling",
+      "directory": "crates/core/plugins/execution-and-scheduling/agent-runtime",
+      "package": "codeagent-plugin-agent-runtime",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "agent_kernel",
+      "domain": "execution-and-scheduling",
+      "directory": "crates/core/plugins/execution-and-scheduling/agent-kernel",
+      "package": "codeagent-plugin-agent-kernel",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "background_jobs",
+      "domain": "execution-and-scheduling",
+      "directory": "crates/core/plugins/execution-and-scheduling/background-jobs",
+      "package": "codeagent-plugin-background-jobs",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "sdk_integration",
+      "domain": "interfaces-and-services",
+      "directory": "crates/core/plugins/interfaces-and-services/sdk-integration",
+      "package": "codeagent-plugin-sdk-integration",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "acp_integration",
+      "domain": "interfaces-and-services",
+      "directory": "crates/core/plugins/interfaces-and-services/acp-integration",
+      "package": "codeagent-plugin-acp-integration",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "cli_integration",
+      "domain": "interfaces-and-services",
+      "directory": "crates/core/plugins/interfaces-and-services/cli-integration",
+      "package": "codeagent-plugin-cli-integration",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "authorization_and_approval",
+      "domain": "agent-permissions-and-security",
+      "directory": "crates/core/plugins/agent-permissions-and-security/authorization-and-approval",
+      "package": "codeagent-plugin-authorization-and-approval",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "security_checks",
+      "domain": "agent-permissions-and-security",
+      "directory": "crates/core/plugins/agent-permissions-and-security/security-checks",
+      "package": "codeagent-plugin-security-checks",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "sandbox_orchestration",
+      "domain": "agent-permissions-and-security",
+      "directory": "crates/core/plugins/agent-permissions-and-security/sandbox-orchestration",
+      "package": "codeagent-plugin-sandbox-orchestration",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "configuration_and_feature_flags",
+      "domain": "infrastructure",
+      "directory": "crates/core/plugins/infrastructure/configuration-and-feature-flags",
+      "package": "codeagent-plugin-configuration-and-feature-flags",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "environment_management",
+      "domain": "infrastructure",
+      "directory": "crates/core/plugins/infrastructure/environment-management",
+      "package": "codeagent-plugin-environment-management",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "updates_and_operations",
+      "domain": "infrastructure",
+      "directory": "crates/core/plugins/infrastructure/updates-and-operations",
+      "package": "codeagent-plugin-updates-and-operations",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "plugin_framework",
+      "domain": "infrastructure",
+      "directory": "crates/core/plugins/infrastructure/plugin-framework",
+      "package": "codeagent-plugin-plugin-framework",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "core_primitives",
+      "domain": "infrastructure",
+      "directory": "crates/core/plugins/infrastructure/core-primitives",
+      "package": "codeagent-plugin-core-primitives",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "sandbox_isolation",
+      "domain": "infrastructure",
+      "directory": "crates/core/plugins/infrastructure/sandbox-isolation",
+      "package": "codeagent-plugin-sandbox-isolation",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "hypershell",
+      "domain": "infrastructure",
+      "directory": "crates/core/plugins/infrastructure/hypershell",
+      "package": "codeagent-plugin-hypershell",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "runtime_diagnostics",
+      "domain": "infrastructure",
+      "directory": "crates/core/plugins/infrastructure/runtime-diagnostics",
+      "package": "codeagent-plugin-runtime-diagnostics",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "debug_sessions",
+      "domain": "infrastructure",
+      "directory": "crates/core/plugins/infrastructure/debug-sessions",
+      "package": "codeagent-plugin-debug-sessions",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "identity_and_credentials",
+      "domain": "infrastructure",
+      "directory": "crates/core/plugins/infrastructure/identity-and-credentials",
+      "package": "codeagent-plugin-identity-and-credentials",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "kia_checks",
+      "domain": "infrastructure",
+      "directory": "crates/core/plugins/infrastructure/kia-checks",
+      "package": null,
+      "delivery": "reserved"
+    },
+    {
+      "plugin_id": "observability_service",
+      "domain": "observability",
+      "directory": "crates/core/plugins/observability/observability-service",
+      "package": "codeagent-plugin-observability-service",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "lightweight_memory_monitor",
+      "domain": "observability",
+      "directory": "crates/core/plugins/observability/lightweight-memory-monitor",
+      "package": "codeagent-plugin-lightweight-memory-monitor",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "otel_telemetry",
+      "domain": "observability",
+      "directory": "crates/core/plugins/observability/otel-telemetry",
+      "package": "codeagent-plugin-otel-telemetry",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "fs",
+      "domain": "infrastructure",
+      "directory": "crates/core/plugins/infrastructure/fs",
+      "package": "codeagent-plugin-fs",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "git",
+      "domain": "infrastructure",
+      "directory": "crates/core/plugins/infrastructure/git",
+      "package": "codeagent-plugin-git",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "cli_flag_commands",
+      "domain": "interfaces-and-services",
+      "directory": "crates/core/plugins/interfaces-and-services/cli-flag-commands",
+      "package": "codeagent-plugin-cli-flag-commands",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "model_custom",
+      "domain": "model-management",
+      "directory": "crates/core/plugins/model-management/model-custom",
+      "package": "codeagent-plugin-model-custom",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "model_selection",
+      "domain": "model-management",
+      "directory": "crates/core/plugins/model-management/model-selection",
+      "package": "codeagent-plugin-model-selection",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "cac_llm",
+      "domain": "model-management",
+      "directory": "crates/core/plugins/model-management/cac-llm",
+      "package": "codeagent-plugin-cac-llm",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "http_server",
+      "domain": "interfaces-and-services",
+      "directory": "crates/core/plugins/interfaces-and-services/http-server",
+      "package": "codeagent-plugin-http-server",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "storage",
+      "domain": "infrastructure",
+      "directory": "crates/core/plugins/infrastructure/storage",
+      "package": "codeagent-plugin-storage",
+      "delivery": "mvp",
+      "implementation_owner": "platform"
+    },
+    {
+      "plugin_id": "workspace_management",
+      "domain": "infrastructure",
+      "directory": "crates/core/plugins/infrastructure/workspace-management",
+      "package": "codeagent-plugin-workspace-management",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "local_subprocess_executor",
+      "domain": "infrastructure",
+      "directory": "crates/core/plugins/infrastructure/local-subprocess-executor",
+      "package": "codeagent-plugin-local-subprocess-executor",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "hook_management",
+      "domain": "tools-and-extensions",
+      "directory": "crates/core/plugins/tools-and-extensions/hook-management",
+      "package": "codeagent-plugin-hook-management",
+      "delivery": "mvp",
+      "implementation_owner": "platform"
+    },
+    {
+      "plugin_id": "permission",
+      "domain": "agent-permissions-and-security",
+      "directory": "crates/core/plugins/agent-permissions-and-security/permission",
+      "package": "codeagent-plugin-permission",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "permission_approval",
+      "domain": "agent-permissions-and-security",
+      "directory": "crates/core/plugins/agent-permissions-and-security/permission-approval",
+      "package": "codeagent-plugin-permission-approval",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "cli_plugin_commands",
+      "domain": "interfaces-and-services",
+      "directory": "crates/core/plugins/interfaces-and-services/cli-plugin-commands",
+      "package": "codeagent-plugin-cli-plugin-commands",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "cli_headless_commands",
+      "domain": "interfaces-and-services",
+      "directory": "crates/core/plugins/interfaces-and-services/cli-headless-commands",
+      "package": "codeagent-plugin-cli-headless-commands",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "cli_serve_commands",
+      "domain": "interfaces-and-services",
+      "directory": "crates/core/plugins/interfaces-and-services/cli-serve-commands",
+      "package": "codeagent-plugin-cli-serve-commands",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "cli_tui_commands",
+      "domain": "interfaces-and-services",
+      "directory": "crates/core/plugins/interfaces-and-services/cli-tui-commands",
+      "package": "codeagent-plugin-cli-tui-commands",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "cli_system_commands",
+      "domain": "interfaces-and-services",
+      "directory": "crates/core/plugins/interfaces-and-services/cli-system-commands",
+      "package": "codeagent-plugin-cli-system-commands",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "cli_mcp_commands",
+      "domain": "interfaces-and-services",
+      "directory": "crates/core/plugins/interfaces-and-services/cli-mcp-commands",
+      "package": "codeagent-plugin-cli-mcp-commands",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "cli_agent_commands",
+      "domain": "interfaces-and-services",
+      "directory": "crates/core/plugins/interfaces-and-services/cli-agent-commands",
+      "package": "codeagent-plugin-cli-agent-commands",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "cli_skill_commands",
+      "domain": "interfaces-and-services",
+      "directory": "crates/core/plugins/interfaces-and-services/cli-skill-commands",
+      "package": "codeagent-plugin-cli-skill-commands",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "cli_command_commands",
+      "domain": "interfaces-and-services",
+      "directory": "crates/core/plugins/interfaces-and-services/cli-command-commands",
+      "package": "codeagent-plugin-cli-command-commands",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "cli_session_commands",
+      "domain": "interfaces-and-services",
+      "directory": "crates/core/plugins/interfaces-and-services/cli-session-commands",
+      "package": "codeagent-plugin-cli-session-commands",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "cli_model_commands",
+      "domain": "interfaces-and-services",
+      "directory": "crates/core/plugins/interfaces-and-services/cli-model-commands",
+      "package": "codeagent-plugin-cli-model-commands",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "cli_update_commands",
+      "domain": "interfaces-and-services",
+      "directory": "crates/core/plugins/interfaces-and-services/cli-update-commands",
+      "package": "codeagent-plugin-cli-update-commands",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "session_state",
+      "domain": "session-state",
+      "directory": "crates/core/plugins/session-state",
+      "package": "codeagent-plugin-session-state",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "session_controller",
+      "domain": "session-controller",
+      "directory": "crates/core/plugins/session-controller",
+      "package": "codeagent-plugin-session-controller",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "task_jobs",
+      "domain": "task-jobs",
+      "directory": "crates/core/plugins/task-jobs",
+      "package": "codeagent-plugin-task-jobs",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "tool_deferred_discovery",
+      "domain": "tools-and-extensions",
+      "directory": "crates/core/plugins/tools-and-extensions/tool-deferred-discovery",
+      "package": "codeagent-plugin-tool-deferred-discovery",
+      "delivery": "mvp",
+      "implementation_owner": "platform"
+    },
+    {
+      "plugin_id": "tool_task",
+      "domain": "tools-and-extensions",
+      "directory": "crates/core/plugins/tools-and-extensions/tool-task",
+      "package": "codeagent-plugin-tool-task",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "tool_worktree",
+      "domain": "tools-and-extensions",
+      "directory": "crates/core/plugins/tools-and-extensions/tool-worktree",
+      "package": "codeagent-plugin-tool-worktree",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "skill_management",
+      "domain": "tools-and-extensions",
+      "directory": "crates/core/plugins/tools-and-extensions/skill-management",
+      "package": "codeagent-plugin-skill-management",
+      "delivery": "mvp",
+      "implementation_owner": "platform"
+    },
+    {
+      "plugin_id": "slash_command",
+      "domain": "tools-and-extensions",
+      "directory": "crates/core/plugins/tools-and-extensions/slash-command",
+      "package": "codeagent-plugin-slash-command",
+      "delivery": "mvp",
+      "implementation_owner": "platform"
+    },
+    {
+      "plugin_id": "tool_task_list",
+      "domain": "tools-and-extensions",
+      "directory": "crates/core/plugins/tools-and-extensions/tool-task-list",
+      "package": "codeagent-plugin-tool-task-list",
+      "delivery": "mvp"
+    },
+    {
+      "plugin_id": "extension_context",
+      "domain": "tools-and-extensions",
+      "directory": "crates/core/plugins/tools-and-extensions/extension-context",
+      "package": "codeagent-plugin-extension-context",
+      "delivery": "mvp",
+      "implementation_owner": "platform"
+    },
+    {
+      "plugin_id": "subagent_management",
+      "domain": "tools-and-extensions",
+      "directory": "crates/core/plugins/tools-and-extensions/subagent-management",
+      "package": "codeagent-plugin-subagent-management",
+      "delivery": "mvp",
+      "implementation_owner": "platform"
+    },
+    {
+      "plugin_id": "mcp",
+      "domain": "tools-and-extensions",
+      "directory": "crates/core/plugins/tools-and-extensions/mcp",
+      "package": "codeagent-plugin-mcp",
+      "delivery": "mvp",
+      "implementation_owner": "platform"
+    },
+    {
+      "plugin_id": "plugin_management",
+      "domain": "tools-and-extensions",
+      "directory": "crates/core/plugins/tools-and-extensions/plugin-management",
+      "package": "codeagent-plugin-plugin-management",
+      "delivery": "mvp",
+      "implementation_owner": "platform"
+    },
+    {
+      "plugin_id": "tool_mcp_resources",
+      "domain": "tools-and-extensions",
+      "directory": "crates/core/plugins/tools-and-extensions/tool-mcp-resources",
+      "package": "codeagent-plugin-tool-mcp-resources",
+      "delivery": "mvp",
+      "implementation_owner": "platform"
+    }
+  ],
+  "required_directories": [
+    "apps/server",
+    "crates/core/bootstrap",
+    "crates/core/contracts/core-runtime-services",
+    "crates/core/contracts/core-plugin-catalog",
+    "crates/core/contracts/updates-and-operations-contracts",
+    "crates/core/contracts/extension-management-contracts",
+    "crates/core/contracts/model-providers-contracts",
+    "crates/core/contracts/debug-sessions-contracts",
+    "crates/core/contracts/model-selection-contracts",
+    "crates/common",
+    "contracts",
+    "profiles",
+    "tests",
+    "crates/compatibility/ecosystem-registry",
+    "crates/compatibility/plugin-host-manager",
+    "crates/compatibility/external-wire",
+    "crates/compatibility/dsh-cordis-adapter",
+    "crates/compatibility/opencode-adapter",
+    "crates/compatibility/claude-code-adapter",
+    "crates/compatibility/claude-mods-adapter",
+    "docs/plugin-development",
+    "examples/plugins"
+  ]
+}

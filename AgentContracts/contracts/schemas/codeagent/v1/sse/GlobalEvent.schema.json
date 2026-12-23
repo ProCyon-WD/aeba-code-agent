@@ -1,0 +1,28 @@
+{
+  "$id": "https://codeagent/schemas/codeagent/v1/sse/GlobalEvent.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GlobalEvent",
+  "version": "1.0.0",
+  "description": "SSE producer wire shape for the global envelope. Payload fields follow the core-wire Event union / OpenAPI. Trace metadata handling follows SseDataFrame for the payload.",
+  "type": "object",
+  "properties": {
+    "directory": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "payload": {
+      "$ref": "SseDataFrame.schema.json"
+    }
+  },
+  "required": [
+    "directory",
+    "payload"
+  ],
+  "additionalProperties": false,
+  "x-codeagent-compatibility": {
+    "additive_fields_optional": true,
+    "breaking_fields_require_major": true
+  }
+}

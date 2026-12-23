@@ -1,0 +1,71 @@
+profile = "pr"
+profile-components-exclude = ["supply-chain", "test", "doc-test"]
+features = "default"
+all-targets = true
+locked = true
+
+jobs = 2
+cpu-budget = 4
+memory-budget-mb = 4096
+io-budget = 4
+network-slots = 2
+cargo-slots = 1
+fail-fast = false
+
+clippy-profile = "minimal"
+
+junit = true
+sarif = true
+strict-artifacts = true
+relative-paths = true
+stream-logs = "failures"
+redact-github-token = true
+redact-url-credentials = true
+
+[doc-check]
+missing-docs = "warn"
+
+[timeouts]
+fmt = 120
+check = 900
+clippy = 900
+supply-chain = 300
+
+[custom]
+mode = "explicit"
+tasks = ["test-layout", "cordis-layers", "cordis-python", "cordis-build-tests", "cordis-static-plan"]
+
+[[tasks]]
+name = "test-layout"
+program = "python3"
+args = ["-B", "scripts/check_test_layout.py"]
+blocking = true
+timeout = 120
+
+[[tasks]]
+name = "cordis-layers"
+program = "python3"
+args = ["-B", "scripts/check_cordis_layers.py"]
+blocking = true
+timeout = 120
+
+[[tasks]]
+name = "cordis-python"
+program = "python3"
+args = ["-B", "-m", "unittest", "discover", "-s", "scripts/tests", "-p", "test_cordis_*.py"]
+blocking = true
+timeout = 180
+
+[[tasks]]
+name = "cordis-build-tests"
+program = "cargo"
+args = ["test", "--locked", "-p", "cordis-build"]
+blocking = true
+timeout = 300
+
+[[tasks]]
+name = "cordis-static-plan"
+program = "python3"
+args = ["-B", "scripts/check_cordis_static_plan.py"]
+blocking = true
+timeout = 600

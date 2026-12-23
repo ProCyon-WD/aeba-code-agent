@@ -1,0 +1,44 @@
+
+[ "package" ]
+"name" = "codeagent-plugin-observability-service"
+"version" = "0.1.0"
+"edition" = "2024"
+
+[ "package"."metadata" ]
+
+[ "package"."metadata"."codeagent" ]
+"domain" = "observability"
+"plugin_id" = "observability_service"
+"logical_plugins" = ["observability_service"]
+"source_components" = ["agent-observability"]
+
+[ "dependencies" ]
+
+
+[ "dependencies"."core-contracts" ]
+"workspace" = true
+
+[ "dependencies"."cordis-plugin-sdk" ]
+"workspace" = true
+
+[ "dev-dependencies" ]
+
+[ "dev-dependencies"."tokio" ]
+"version" = "1"
+"features" = ["macros", "rt", "time"]
+
+[ "dependencies"."core-plugin-catalog" ]
+"path" = "../../../../../crates/core/contracts/core-plugin-catalog"
+
+[ "dependencies"."observability-service-contracts" ]
+"workspace" = true
+
+[ "dev-dependencies"."opentelemetry_sdk" ]
+"version" = "0.31"
+"default-features" = false
+"features" = [ "metrics", "experimental_metrics_custom_reader" ]
+
+[ "dependencies"."opentelemetry" ]
+"version" = "0.31"
+"default-features" = false
+"features" = [ "metrics" ]

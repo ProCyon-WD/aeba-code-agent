@@ -1,0 +1,12 @@
+[package]
+name = "background-jobs-contracts"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+description = "Service slots of the background_jobs unit"
+
+[dependencies]
+cordis-rs.workspace = true
+futures-util = "0.3"
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+thiserror = "2"

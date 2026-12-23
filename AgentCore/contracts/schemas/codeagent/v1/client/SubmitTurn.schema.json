@@ -1,0 +1,57 @@
+{
+  "$id": "https://codeagent/schemas/codeagent/v1/client/SubmitTurn.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SubmitTurn",
+  "version": "1.0.0",
+  "description": "向指定 Session 提交 Turn。",
+  "type": "object",
+  "required": [
+    "request_id",
+    "idempotency_key",
+    "session_id",
+    "input",
+    "client_capabilities"
+  ],
+  "properties": {
+    "request_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 1
+    },
+    "session_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "branch_id": {
+      "$ref": "CreateBranch.schema.json#/$defs/branch_id"
+    },
+    "model": {
+      "description": "仅用于本次 Turn 的接入与模型标识。",
+      "type": "object",
+      "required": ["provider_id", "model_id"],
+      "properties": {
+        "provider_id": { "type": "string", "minLength": 1 },
+        "model_id": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": false
+    },
+    "input": {
+      "type": "string",
+      "minLength": 1
+    },
+    "client_capabilities": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "x-codeagent-compatibility": {
+    "additive_fields_optional": true,
+    "breaking_fields_require_major": true
+  }
+}

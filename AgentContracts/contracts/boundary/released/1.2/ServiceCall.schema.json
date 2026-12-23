@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeagent/schemas/boundary/ServiceCall.schema.json",
+  "title": "ServiceCall",
+  "description": "插件经单元发起的反向调用（单元 → 内核通知）。",
+  "type": "object",
+  "properties": {
+    "args": {
+      "description": "参数。",
+      "x-cordis-layer": "upstream"
+    },
+    "callId": {
+      "description": "发起时所在的调用。",
+      "type": "string"
+    },
+    "ctx": {
+      "$ref": "#/$defs/HookContext",
+      "description": "会话上下文。"
+    },
+    "method": {
+      "description": "SDK 方法名。允许的值由 Boundary.schema.json 的 x-cordis-sdk-methods 登记。",
+      "type": "string"
+    },
+    "pluginId": {
+      "description": "插件标识。",
+      "type": "string"
+    },
+    "service": {
+      "description": "服务名。Extension 存量 `client` 方法统一映射到 `sdk` 方法，不新增 `client` 服务。",
+      "type": "string"
+    },
+    "serviceSeq": {
+      "description": "反向调用编号。同一连接内不得复用，结果和取消均按连接代次及此编号配对。",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": [
+    "pluginId",
+    "service",
+    "method",
+    "args",
+    "ctx",
+    "serviceSeq",
+    "callId"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "HookContext": {
+      "description": "调用发生的会话上下文。",
+      "type": "object",
+      "properties": {
+        "agentID": {
+          "description": "代理标识。",
+          "type": "string"
+        },
+        "cwd": {
+          "description": "工作目录。",
+          "type": "string"
+        },
+        "frame": {
+          "description": "调用帧。",
+          "$ref": "#/$defs/HookFrame"
+        },
+        "invoke": {
+          "description": "所属调用。",
+          "type": "string"
+        },
+        "sessionID": {
+          "description": "会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionID"
+      ],
+      "additionalProperties": false
+    },
+    "HookFrame": {
+      "description": "调用帧：`callback` 插件回调；`fallback` 回退。",
+      "type": "string",
+      "enum": [
+        "callback",
+        "fallback"
+      ]
+    }
+  }
+}

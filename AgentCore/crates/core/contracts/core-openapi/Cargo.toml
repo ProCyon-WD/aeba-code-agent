@@ -1,0 +1,21 @@
+[package]
+name = "core-openapi"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Versioned CodeAgent HTTP contracts and OpenAPI export"
+
+[dependencies]
+linkme = "0.3"
+matchit = "=0.8.4"
+core-wire = { workspace = true }
+model-selection-contracts = { workspace = true }
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+schemars = { version = "1.2.3", features = ["preserve_order"] }
+
+[ "dependencies"."extension-management-contracts" ]
+"workspace" = true
+
+[ "dependencies"."model-providers-contracts" ]
+"workspace" = true

@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeagent/schemas/boundary/ActiveNotify.schema.json",
+  "title": "ActiveNotify",
+  "description": "内核按插件下发的当前活跃会话通知；active 缺省表示该实例没有可用活跃会话。",
+  "type": "object",
+  "properties": {
+    "active": {
+      "$ref": "#/$defs/ActiveSession"
+    },
+    "pluginId": {
+      "description": "目标插件标识；通知不交给插件，只由单元运行时更新该实例的回调外会话。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "pluginId"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "ActiveSession": {
+      "description": "内核当前活跃会话及其工作目录。",
+      "type": "object",
+      "properties": {
+        "cwd": {
+          "description": "会话当前工作目录。",
+          "type": "string"
+        },
+        "sessionID": {
+          "description": "会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionID",
+        "cwd"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

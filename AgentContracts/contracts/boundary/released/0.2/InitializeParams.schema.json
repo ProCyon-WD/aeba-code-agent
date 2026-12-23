@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeagent/schemas/boundary/InitializeParams.schema.json",
+  "title": "InitializeParams",
+  "description": "内核发给单元的握手参数。",
+  "type": "object",
+  "properties": {
+    "adapters": {
+      "description": "内核期望单元提供的运行时适配器。",
+      "items": {
+        "$ref": "#/$defs/AdapterDeclaration"
+      },
+      "type": "array"
+    },
+    "debug": {
+      "description": "调试开关。",
+      "type": "boolean"
+    },
+    "ecosystem": {
+      "description": "本单元承载的生态键，如 `codeagent`。",
+      "type": "string"
+    },
+    "protocolVersions": {
+      "description": "内核可接受的协议版本集合。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "workspace": {
+      "description": "工作区目录。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "protocolVersions",
+    "ecosystem",
+    "debug",
+    "workspace",
+    "adapters"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "AdapterDeclaration": {
+      "description": "一个运行时适配器的基线与接受范围。",
+      "type": "object",
+      "properties": {
+        "accepts": {
+          "description": "接受的版本范围。",
+          "type": "string"
+        },
+        "api": {
+          "description": "插件 API 名。",
+          "type": "string"
+        },
+        "baseline": {
+          "description": "适配器基线版本。",
+          "type": "string"
+        },
+        "ecosystem": {
+          "description": "生态键。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ecosystem",
+        "api",
+        "baseline",
+        "accepts"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

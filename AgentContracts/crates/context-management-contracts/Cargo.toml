@@ -1,0 +1,28 @@
+[package]
+name = "context-management-contracts"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+description = "Domain ports and Service slots of the context_management unit"
+
+[dependencies]
+cordis-rs.workspace = true
+core-contracts = { path = "../core-contracts" }
+core-domain-events = { path = "../core-domain-events" }
+futures-core = { version = "0.3" }
+zeroize = { version = "1" }
+thiserror = { version = "2" }
+serde_json = { version = "1", features = ["raw_value"] }
+num-bigint = { version = "0.4" }
+serde_yaml = { version = "0.9" }
+serde_path_to_error = { version = "0.1" }
+sha2 = { version = "0.10" }
+semver = { version = "1" }
+hex = { version = "0.4" }
+serde = { version = "1", features = ["derive"] }
+authorization-and-approval-contracts = { path = "../authorization-and-approval-contracts" }
+agent-runtime-contracts = { path = "../agent-runtime-contracts" }
+model-access-contracts = { path = "../model-access-contracts" }
+
+[dev-dependencies]
+core-wire = { path = "../core-wire" }

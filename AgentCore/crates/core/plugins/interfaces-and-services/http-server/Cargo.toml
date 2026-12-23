@@ -1,0 +1,42 @@
+[package]
+name = "codeagent-plugin-http-server"
+version = "0.1.0"
+edition = "2024"
+
+[package.metadata.codeagent]
+domain = "interfaces-and-services"
+plugin_id = "http_server"
+logical_plugins = ["http_server"]
+
+[dependencies]
+agent-telemetry.workspace = true
+agent-observation = { path = "../../../../common/observability/sdk", features = ["runtime"] }
+tracing = "0.1"
+percent-encoding = "2"
+mime = "0.3"
+agent-plugin-http = { path = "../../../../common/plugin-http" }
+agent-runtime-activity = { path = "../../../../common/runtime-activity" }
+axum = "0.8"
+cordis-plugin-sdk.workspace = true
+core-contracts = { workspace = true }
+core-wire.workspace = true
+futures-util = "0.3"
+http-body = "1"
+matchit = "=0.8.4"
+socket2 = "0.6"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tower = { version = "0.5", features = ["util"] }
+
+serde_json = "1"
+
+[dev-dependencies]
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["time"] }
+
+[ "dependencies"."core-plugin-catalog" ]
+"path" = "../../../../../crates/core/contracts/core-plugin-catalog"
+
+[ "dependencies"."core-runtime-services" ]
+"path" = "../../../contracts/core-runtime-services"

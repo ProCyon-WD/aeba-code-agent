@@ -1,0 +1,44 @@
+# AgentContracts 门禁（GitCode Jenkins 入口；GitHub workflow 另供兼容）
+name: AgentContracts
+"on":
+  merge_request: {}
+  push:
+    branches: [master, main]
+  manual: {}
+
+runs-on: rust-builder
+
+env:
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+
+jobs:
+  contracts-gate:
+    steps:
+      - name: 契约仓边界与设计权威门禁
+        run: |
+          test -f scripts/check_contracts_boundaries.py
+          test -f scripts/tests/test_contracts_boundaries.py
+          python3 -B -m unittest discover -s scripts/tests -p test_contracts_boundaries.py
+          python3 -B scripts/check_contracts_boundaries.py --report tmp/ci/contracts-boundaries-report.json
+        log: contracts-boundaries.log
+
+      - name: 准备 Rust 工具链
+        run: command -v rustfmt >/dev/null || rustup component add rustfmt clippy
+
+      - name: 格式检查
+        run: cargo fmt --all -- --check
+        log: fmt.log
+
+      - name: 编译检查
+        run: cargo check --workspace --all-targets --locked
+        log: check.log
+
+      - name: 契约测试（含 boundary-wire 版本门禁）
+        run: cargo test --workspace --locked
+        log: test.log
+
+      - name: 归档门禁报告
+        uses: saveLogs
+        when: always
+        with:
+          paths: [tmp/ci/contracts-boundaries-report.json]

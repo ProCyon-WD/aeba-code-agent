@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeagent/schemas/boundary/CapabilityReport.schema.json",
+  "title": "CapabilityReport",
+  "description": "能力报告的一条（单元 → 内核通知），例如插件用了单元不支持的 hook。",
+  "type": "object",
+  "properties": {
+    "detail": {
+      "description": "说明。",
+      "type": "string"
+    },
+    "pluginId": {
+      "description": "插件标识。",
+      "type": "string"
+    },
+    "reason": {
+      "description": "原因码，如 `hook.unknown`。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "pluginId",
+    "reason"
+  ],
+  "additionalProperties": false
+}

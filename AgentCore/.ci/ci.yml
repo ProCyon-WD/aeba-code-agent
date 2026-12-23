@@ -1,0 +1,225 @@
+# Core 统一构建配置（PR 门禁、主干 push、生产发布 build_release 共用同一套打包与冒烟流程）
+name: CodeAgentCore
+"on":
+  merge_request: {}
+  push:
+    branches: [master, main]
+  manual: {}
+
+runs-on: rust-builder
+# 同次构建共享预合并工作区、生成的 SDK 和 Cargo 并发预算；各次构建的输出隔离。
+workspace: {isolation: build, cargo-jobserver: shared}
+
+# 仓库地址沿用 .ci/release.yml 中的 sources.tui.repo，此处只需指定分支名或标签
+tui:
+  ref: alpha_261206
+
+env:
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+
+jobs:
+  prepare:
+    steps:
+      - name: 校验 Core 布局、插件清单和依赖边界
+        run: bash .ci/check-core.sh
+      - name: 准备 Rust 格式化工具
+        run: command -v rustfmt >/dev/null || rustup component add rustfmt
+      - name: Export OpenAPI contracts
+        if: exists('crates/core/contracts/core-openapi/Cargo.toml')
+        run: python3 -B scripts/export_openapi.py
+        log: export-openapi.log
+      - name: Generate Rust SDK
+        if: exists('crates/core/contracts/core-openapi/Cargo.toml')
+        run: python3 -B scripts/generate_rust_sdk.py --from-source
+        log: generate-rust-sdk.log
+      - name: 创建本次输出目录
+        run: mkdir -p tmp/ci/reports tmp/ci/packages tmp/ci/idle-memory
+
+  rust-sdk-packages:
+    needs: [prepare]
+    steps:
+      - name: Build and verify public and full Rust SDK crates
+        run: python3 -B scripts/package_rust_sdks.py --save-dist
+        log: package-rust-sdks.log
+
+  typescript-sdk:
+    needs: [prepare]
+    steps:
+      - name: Compile TypeScript SDK when Node.js 22+ is available
+        run: bash .ci/build-typescript-sdk.sh
+        log: build-typescript-sdk.log
+
+  python-sdk:
+    needs: [prepare]
+    steps:
+      - name: Generate Python SDK bindings and build wheel
+        run: bash .ci/build-python-sdk.sh
+        log: build-python-sdk.log
+      - uses: saveDist
+        with:
+          paths: [clients/agent-client-sdk/python/dist/*.whl]
+
+  release:
+    needs: [prepare]
+    steps:
+      - parallel:
+          - id: zip-win-x64
+            name: Windows x64 Desktop ZIP (Core + TUI)
+            "on": [push, manual]
+            run: python3 -B .ci/package_desktop.py --platform windows-x64 --output tmp/ci/packages
+            log: package-windows-x64.log
+          - id: zip-linux-x64
+            name: Linux x64 Desktop ZIP (Core + TUI)
+            run: python3 -B .ci/package_desktop.py --platform linux-x64 --output tmp/ci/packages
+            log: package-linux-x64.log
+          - id: zip-linux-arm64
+            name: Linux ARM64 Desktop ZIP (Core + TUI)
+            "on": [push, manual]
+            run: python3 -B .ci/package_desktop.py --platform linux-arm64 --output tmp/ci/packages
+            log: package-linux-arm64.log
+
+      - id: win-installer-x64
+        name: Windows x64 Graphical Installer (NSIS + Tauri)
+        "on": [push, manual]
+        needs: [zip-win-x64]
+        run: python3 -B packaging/windows-installer/scripts/build_installer.py --desktop-zip-dir tmp/ci/packages --output-dir tmp/ci/packages --target-dir "${CARGO_TARGET_DIR:-target}/installer"
+        log: package-windows-installer-x64.log
+
+      - id: linux-installer-x64
+        name: Linux x64 Self-Extracting Installer (.run + install.sh)
+        "on": [push, manual]
+        needs: [zip-linux-x64]
+        run: python3 -B packaging/linux-installer/scripts/build_installer.py --platform linux-x64 --desktop-zip-dir tmp/ci/packages --output-dir tmp/ci/packages --target-dir "${CARGO_TARGET_DIR:-target}/installer"
+        log: package-linux-installer-x64.log
+
+      - id: linux-installer-arm64
+        name: Linux ARM64 Self-Extracting Installer (.run + install.sh)
+        "on": [push, manual]
+        needs: [zip-linux-arm64]
+        run: python3 -B packaging/linux-installer/scripts/build_installer.py --platform linux-arm64 --desktop-zip-dir tmp/ci/packages --output-dir tmp/ci/packages --target-dir "${CARGO_TARGET_DIR:-target}/installer"
+        log: package-linux-installer-arm64.log
+
+      - id: idle-memory-check
+        name: 启动真实界面与空载内存检查
+        needs: [zip-linux-x64]
+        timeout-seconds: 120
+        run: python3 -B .ci/check_idle_memory.py --zip-dir tmp/ci/packages --output tmp/ci/idle-memory
+        log: idle-memory-check.log
+
+      - name: 归档真实启动与空载内存诊断
+        uses: saveLogs
+        when: always
+        with:
+          paths: [tmp/ci/idle-memory]
+          if-missing: skip
+
+      - name: 归档可运行桌面发行包
+        uses: saveDist
+        with:
+          paths: [tmp/ci/packages/codeagent-*.zip]
+
+      - name: 归档 Windows 图形化安装包
+        "on": [push, manual]
+        needs: [win-installer-x64]
+        uses: saveDist
+        with:
+          paths:
+            - tmp/ci/packages/CodeAgent-Setup-*.exe
+            - tmp/ci/packages/CodeAgent-Setup-*.sha256
+
+      - name: 归档 Linux 自解压安装包
+        "on": [push, manual]
+        needs: [linux-installer-x64, linux-installer-arm64]
+        uses: saveDist
+        with:
+          paths:
+            - tmp/ci/packages/CodeAgent-Setup-*-linux-*.run
+            - tmp/ci/packages/CodeAgent-Setup-*-linux-*.run.sha256
+            - tmp/ci/packages/install*.sh
+
+  mr-quality:
+    "on": [merge_request]
+    needs: [prepare]
+    steps:
+      # 只拦截相对本次预合并目标提交新增的错误。已存在的问题和新增警告不阻塞。
+      - id: gate
+        uses: botGate
+        with:
+          version: "1.4.2"
+          profile: pr
+          scope: changed-packages-and-dependents
+          scope-fallback: workspace
+          compare-with: target-commit
+          exclude-components: [metric]
+          output: tmp/ci/botgate
+        fail-if:
+          - from: result.findings
+            where: {change: added, severity: error}
+            count: {gte: 1}
+
+      # 全仓对比可发现与未修改文件重复的代码。即使 BotGate 发现错误也要独立运行。
+      - uses: botMetric
+        when: always
+        with:
+          version: "1.4.0"
+          scope: workspace
+          compare-with: target-commit
+          output: tmp/ci/botmetric
+        fail-if:
+          - from: result.findings
+            where: {change: added, severity: error}
+            count: {gte: 1}
+
+      - name: 归档增量检查诊断
+        uses: saveLogs
+        when: always
+        with:
+          paths: [tmp/ci/botgate, tmp/ci/botmetric]
+          if-missing: skip
+      - id: mr-report
+        name: 生成 PR 增量检查报告
+        when: always
+        env:
+          GATE_RC: ${{ steps.gate.outputs.exit-code }}
+          GATE_DUR: ${{ steps.gate.outputs.duration-seconds }}
+        run: >-
+          python3 -B .ci/mr_report.py tmp/ci/botgate "${GATE_RC:-}" "${GATE_DUR:-}" ""
+          --metric-dir tmp/ci/botmetric --added-only --expand-added > tmp/ci/reports/mr.md
+      - uses: saveReport
+        needs: [mr-report]
+        when: always
+        with:
+          from: tmp/ci/reports/mr.md
+
+  branch-quality:
+    "on": [push, manual]
+    needs: [prepare]
+    steps:
+      # 非 MR 沿用 pr profile，由 BotGate 调用 BotMetric，全仓只度量一次。
+      - id: gate
+        uses: botGate
+        with:
+          version: "1.4.2"
+          profile: pr
+          scope: workspace
+          metric-version: "1.4.0"
+          output: tmp/ci/botgate
+        fail-if: []
+      - uses: saveLogs
+        when: always
+        with:
+          paths: [tmp/ci/botgate]
+          if-missing: skip
+      - id: branch-report
+        name: 生成全仓检查报告
+        when: always
+        env:
+          GATE_RC: ${{ steps.gate.outputs.exit-code }}
+          GATE_DUR: ${{ steps.gate.outputs.duration-seconds }}
+          GATE_OUT_DIR: tmp/ci/botgate
+        run: python3 -B .ci/branch_report.py > tmp/ci/reports/branch.md
+      - uses: saveReport
+        needs: [branch-report]
+        when: always
+        with:
+          from: tmp/ci/reports/branch.md

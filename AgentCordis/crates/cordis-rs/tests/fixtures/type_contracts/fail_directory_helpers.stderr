@@ -1,0 +1,51 @@
+error[E0599]: no method named `lookup_service` found for struct `cordis_rs::Context` in the current scope
+ --> tests/fixtures/type_contracts/fail_directory_helpers.rs:9:21
+  |
+9 |     let _ = context.lookup_service::<Store>();
+  |                     ^^^^^^^^^^^^^^
+  |
+help: there is a method `logger_service` with a similar name
+  |
+9 -     let _ = context.lookup_service::<Store>();
+9 +     let _ = context.logger_service::<Store>();
+  |
+
+error[E0624]: method `peek_service` is private
+  --> tests/fixtures/type_contracts/fail_directory_helpers.rs:10:21
+   |
+10 |       let _ = context.peek_service::<Store>(ServiceVisibility::Published);
+   |                       ^^^^^^^^^^^^ private method
+   |
+  ::: src/context.rs
+   |
+   | /     pub(crate) fn peek_service<S: Service>(
+   | |         &self,
+   | |         visibility: crate::ServiceVisibility,
+   | |     ) -> Result<Option<Arc<S>>, ServiceLookupError> {
+   | |___________________________________________________- private method defined here
+
+error[E0599]: no method named `lookup_service` found for struct `PluginRunContext` in the current scope
+  --> tests/fixtures/type_contracts/fail_directory_helpers.rs:11:20
+   |
+11 |     let _ = plugin.lookup_service::<Store>();
+   |                    ^^^^^^^^^^^^^^
+   |
+help: there is a method `logger_service` with a similar name
+   |
+11 -     let _ = plugin.lookup_service::<Store>();
+11 +     let _ = plugin.logger_service::<Store>();
+   |
+
+error[E0624]: method `peek_service` is private
+  --> tests/fixtures/type_contracts/fail_directory_helpers.rs:12:20
+   |
+12 |       let _ = plugin.peek_service::<Store>(ServiceVisibility::Published);
+   |                      ^^^^^^^^^^^^ private method
+   |
+  ::: src/context.rs
+   |
+   | /     pub(crate) fn peek_service<S: Service>(
+   | |         &self,
+   | |         visibility: crate::ServiceVisibility,
+   | |     ) -> Result<Option<Arc<S>>, ServiceLookupError> {
+   | |___________________________________________________- private method defined here

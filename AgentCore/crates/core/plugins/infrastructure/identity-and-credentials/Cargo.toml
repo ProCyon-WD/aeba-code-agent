@@ -1,0 +1,100 @@
+
+[ "package" ]
+"name" = "codeagent-plugin-identity-and-credentials"
+"version" = "0.1.0"
+"edition" = "2024"
+
+[ "package"."metadata" ]
+
+[ "package"."metadata"."codeagent" ]
+"domain" = "infrastructure"
+"plugin_id" = "identity_and_credentials"
+"logical_plugins" = ["identity_and_credentials"]
+"source_components" = ["agent-identity"]
+
+[ "dependencies" ]
+agent-telemetry.workspace = true
+
+[ "dependencies"."axum" ]
+"version" = "0.8"
+
+[ "dependencies"."core-wire" ]
+"workspace" = true
+
+[ "dependencies"."cmdline-contracts" ]
+"path" = "../../../contracts/cmdline-contracts"
+
+[ "dependencies"."agent-local-credentials" ]
+"path" = "../../../../common/local-credentials"
+
+[ "dependencies"."ring" ]
+"version" = "0.17"
+
+[ "dependencies"."tempfile" ]
+"version" = "3"
+
+[ "dependencies"."url" ]
+"version" = "2"
+
+[ "dependencies"."core-contracts" ]
+"workspace" = true
+
+[ "dependencies"."configuration-and-feature-flags-contracts" ]
+"workspace" = true
+
+[ "dependencies"."getrandom" ]
+"version" = "0.4"
+
+[ "dependencies"."hex" ]
+"version" = "0.4"
+
+[ "dependencies"."serde" ]
+"version" = "1"
+"features" = ["derive"]
+
+[ "dependencies"."serde_json" ]
+"version" = "1"
+
+[ "dependencies"."sha2" ]
+"version" = "0.10"
+
+[ "dependencies"."subtle" ]
+"version" = "2"
+
+[ "dependencies"."thiserror" ]
+"version" = "2"
+
+[ "dependencies"."tokio" ]
+"version" = "1"
+"features" = ["macros", "rt", "sync", "time"]
+
+[ "dependencies"."tracing" ]
+"version" = "0.1"
+
+[ "dependencies"."zeroize" ]
+"version" = "1"
+
+[ "dependencies"."cordis-plugin-sdk" ]
+"workspace" = true
+
+[ "target"."cfg(windows)"."dependencies"."windows-sys" ]
+"version" = "0.61"
+"features" = ["Win32_Storage_FileSystem"]
+
+[ "dev-dependencies" ]
+
+[ "dev-dependencies"."codeagent-plugin-session-management" ]
+"path" = "../../context-management/session-management"
+
+[ "dev-dependencies"."tokio" ]
+"version" = "1"
+"features" = ["macros", "rt", "time"]
+
+[ "dependencies"."core-plugin-catalog" ]
+"path" = "../../../../../crates/core/contracts/core-plugin-catalog"
+
+[ "dependencies"."identity-and-credentials-contracts" ]
+"workspace" = true
+
+[dependencies.agent-plugin-http]
+path = "../../../../common/plugin-http"

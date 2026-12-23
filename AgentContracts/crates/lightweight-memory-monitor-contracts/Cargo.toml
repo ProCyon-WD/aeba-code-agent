@@ -1,0 +1,10 @@
+[package]
+name = "lightweight-memory-monitor-contracts"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Service slot and sample types of the lightweight_memory_monitor unit"
+
+[dependencies]
+cordis-rs.workspace = true
+thiserror = "2"

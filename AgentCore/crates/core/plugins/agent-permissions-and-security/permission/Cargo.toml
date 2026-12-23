@@ -1,0 +1,114 @@
+[package]
+name = "codeagent-plugin-permission"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "权限插件：会话权限模式、权限规则、六种权限模式和权限判断"
+
+[package.metadata.codeagent]
+domain = "agent-permissions-and-security"
+plugin_id = "permission"
+logical_plugins = ["permission"]
+source_components = ["agent-permission"]
+
+[dependencies]
+agent-telemetry.workspace = true
+environment-management-contracts = { workspace = true }
+
+[ "dependencies"."cordis-plugin-sdk" ]
+"workspace" = true
+
+[ "dependencies"."core-contracts" ]
+"workspace" = true
+
+[ "dependencies"."core-runtime-services" ]
+path = "../../../contracts/core-runtime-services"
+
+[ "dependencies"."core-plugin-catalog" ]
+"path" = "../../../../../crates/core/contracts/core-plugin-catalog"
+
+[ "dependencies"."serde" ]
+version = "1"
+features = ["derive"]
+
+[ "dependencies"."serde_json" ]
+"version" = "1"
+
+[ "dependencies"."thiserror" ]
+"version" = "2"
+
+[ "dependencies"."tokio" ]
+"version" = "1"
+features = ["rt", "sync", "time", "macros"]
+
+[ "dependencies"."tree-sitter" ]
+"version" = "0.27.2"
+
+[ "dependencies"."tracing" ]
+"version" = "0.1"
+
+[ "dependencies"."tree-sitter-bash" ]
+"version" = "0.25.1"
+
+[ "dependencies"."tree-sitter-powershell" ]
+"version" = "0.26.6"
+
+[ "dependencies"."configuration-and-feature-flags-contracts" ]
+"workspace" = true
+
+[ "dependencies"."context-management-contracts" ]
+"workspace" = true
+
+[ "dependencies"."tool-execution-contracts" ]
+"workspace" = true
+
+[ "dependencies"."permission-contracts" ]
+workspace = true
+
+[ "dependencies"."model-access-contracts" ]
+"workspace" = true
+
+[ "dependencies"."model-selection-contracts" ]
+"workspace" = true
+
+[ "dependencies"."agent-runtime-contracts" ]
+"workspace" = true
+
+[dev-dependencies]
+
+[dev-dependencies.codeagent-plugin-environment-management]
+path = "../../infrastructure/environment-management"
+
+[ "dependencies"."futures-util" ]
+"version" = "0.3"
+
+[ "dev-dependencies"."codeagent-plugin-model-access" ]
+path = "../../model-management/model-access"
+
+[ "dev-dependencies"."codeagent-plugin-cac-llm" ]
+path = "../../model-management/cac-llm"
+
+[ "dev-dependencies"."codeagent-plugin-model-providers" ]
+path = "../../model-management/model-providers"
+
+[ "dev-dependencies"."codeagent-plugin-tool-runtime" ]
+"path" = "../../tools-and-extensions/tool-runtime"
+
+[ "dev-dependencies"."codeagent-plugin-session-management" ]
+"path" = "../../context-management/session-management"
+
+[ "dev-dependencies"."codeagent-plugin-observability-service" ]
+"path" = "../../observability/observability-service"
+
+[ "dev-dependencies"."observability-service-contracts" ]
+"workspace" = true
+
+[ "dev-dependencies"."tokio" ]
+"version" = "1"
+features = ["rt", "macros", "time", "net", "io-util", "test-util"]
+
+[ "dev-dependencies"."codeagent-plugin-sdk-integration" ]
+path = "../../interfaces-and-services/sdk-integration"
+
+[ "dev-dependencies"."codeagent-plugin-plugin-framework" ]
+path = "../../infrastructure/plugin-framework"

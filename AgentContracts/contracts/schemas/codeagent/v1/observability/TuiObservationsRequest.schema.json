@@ -1,0 +1,50 @@
+{
+  "$id": "https://codeagent/schemas/codeagent/v1/observability/TuiObservationsRequest.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TuiObservationsRequest",
+  "version": "1.0.0",
+  "x-codeagent-compatibility": {
+    "additive_fields_optional": true,
+    "breaking_fields_require_major": true
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "journey_id", "monotonic_us"],
+  "properties": {
+    "version": { "const": 1 },
+    "journey_id": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+    "monotonic_us": { "$ref": "#/$defs/u64" },
+    "activation_epoch": { "type": ["string", "null"] },
+    "ack": { "$ref": "#/$defs/optional_u64" },
+    "dropped_through": { "$ref": "#/$defs/optional_u64" },
+    "records": {
+      "type": "array",
+      "maxItems": 64,
+      "items": { "$ref": "#/$defs/record" }
+    },
+    "close": { "type": "boolean" }
+  },
+  "$defs": {
+    "u64": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615 },
+    "optional_u64": { "anyOf": [{ "$ref": "#/$defs/u64" }, { "type": "null" }] },
+    "record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seq", "monotonic_us", "trace_id", "span_id", "name", "phase"],
+      "properties": {
+        "seq": { "$ref": "#/$defs/u64" },
+        "monotonic_us": { "$ref": "#/$defs/u64" },
+        "trace_id": { "type": "string" },
+        "span_id": { "type": "string" },
+        "parent_span_id": { "type": ["string", "null"] },
+        "name": { "type": "string" },
+        "phase": { "enum": ["start", "end", "log"] },
+        "outcome": { "type": ["string", "null"] },
+        "duration_us": { "$ref": "#/$defs/optional_u64" },
+        "status": { "type": ["integer", "null"], "minimum": 0, "maximum": 65535 },
+        "result_kind": { "type": ["string", "null"] },
+        "count": { "$ref": "#/$defs/optional_u64" }
+      }
+    }
+  }
+}

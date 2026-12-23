@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeagent/schemas/boundary/CapabilityReport.schema.json",
+  "title": "CapabilityReport",
+  "description": "能力报告的一条（单元 → 内核通知），例如插件用了单元不支持的 hook。",
+  "type": "object",
+  "properties": {
+    "count": {
+      "description": "合并上报的次数，如 frame.stale。省略时表示一次。",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "detail": {
+      "description": "说明。",
+      "type": "string"
+    },
+    "pluginId": {
+      "description": "插件标识。插件报告应携带；worker.rebuilt 无法归因到插件时可省略。",
+      "type": "string"
+    },
+    "reason": {
+      "description": "开放原因码。相关登记见 Boundary 的 x-cordis-capability-reasons，也保留未识别的原因码。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "reason"
+  ],
+  "additionalProperties": false
+}

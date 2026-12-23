@@ -1,0 +1,12 @@
+version = 1
+
+[contracts]
+"example.storage" = "crate::Storage"
+
+[[plugins]]
+id = "storage"
+provides = [{ service = "example.storage" }]
+
+[[plugins]]
+id = "tools"
+requires = [{ service = "example.storage" }]

@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeagent/schemas/boundary/InitializeResult.schema.json",
+  "title": "InitializeResult",
+  "description": "单元对握手的应答。",
+  "type": "object",
+  "properties": {
+    "adapters": {
+      "description": "各适配器状态。",
+      "items": {
+        "$ref": "#/$defs/AdapterStatus"
+      },
+      "type": "array"
+    },
+    "isolation": {
+      "$ref": "#/$defs/IsolationInfo",
+      "description": "单元隔离自检结果。"
+    },
+    "methods": {
+      "description": "单元实现的方法清单。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "protocolVersion": {
+      "description": "单元选定的协议版本。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "protocolVersion",
+    "adapters",
+    "methods",
+    "isolation"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "AdapterStatus": {
+      "description": "适配器状态。",
+      "type": "object",
+      "properties": {
+        "ecosystem": {
+          "description": "生态键。",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/AdapterStatusKind",
+          "description": "状态。"
+        }
+      },
+      "required": [
+        "ecosystem",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "AdapterStatusKind": {
+      "description": "适配器状态取值：`ok` 可用；`degraded` 部分能力不可用；`unsupported` 不支持。",
+      "type": "string",
+      "enum": [
+        "ok",
+        "degraded",
+        "unsupported"
+      ],
+      "x-cordis-unknown": "unsupported"
+    },
+    "IsolationInfo": {
+      "description": "单元隔离自检结果。",
+      "type": "object",
+      "properties": {
+        "channel": {
+          "description": "单元内插件 Worker 与运行时核心之间的通道形式。",
+          "type": "string"
+        },
+        "envFiltered": {
+          "description": "环境变量是否已按白名单过滤。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "envFiltered",
+        "channel"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

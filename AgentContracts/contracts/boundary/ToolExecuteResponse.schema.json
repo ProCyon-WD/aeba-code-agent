@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeagent/schemas/boundary/ToolExecuteResponse.schema.json",
+  "title": "ToolExecuteResponse",
+  "description": "单元对 `tool/execute` 的回复。",
+  "type": "object",
+  "properties": {
+    "isError": {
+      "description": "是否为错误结果。",
+      "type": "boolean"
+    },
+    "metadata": {
+      "description": "附加元数据。",
+      "type": "object",
+      "x-cordis-layer": "upstream",
+      "additionalProperties": {}
+    },
+    "output": {
+      "description": "给模型的输出。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "output",
+    "isError"
+  ],
+  "additionalProperties": false
+}

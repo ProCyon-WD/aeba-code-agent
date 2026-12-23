@@ -1,0 +1,116 @@
+[package]
+name = "codeagent-plugin-cac-llm"
+version = "0.1.0"
+edition = "2024"
+
+[package.metadata.codeagent]
+domain = "model-management"
+plugin_id = "cac_llm"
+logical_plugins = ["cac_llm"]
+
+[dependencies]
+agent-telemetry.workspace = true
+chrono = "0.4"
+configuration-and-feature-flags-contracts = { workspace = true }
+core-domain-events = { workspace = true }
+context-management-contracts = { workspace = true }
+flate2 = "1"
+same-file = "1"
+async-stream = "0.3"
+cac-llm-contracts = { workspace = true }
+cordis-plugin-sdk = { workspace = true }
+core-contracts = { workspace = true }
+core-runtime-services = { path = "../../../contracts/core-runtime-services" }
+environment-management-contracts = { workspace = true }
+futures-util = "0.3"
+model-selection-contracts = { workspace = true }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+codeagent-plugin-session-management = { path = "../../context-management/session-management" }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt", "io-util", "net", "sync", "test-util"] }
+
+[ "dependencies"."core-plugin-catalog" ]
+"path" = "../../../../../crates/core/contracts/core-plugin-catalog"
+
+[ "dependencies"."model-access-contracts" ]
+"workspace" = true
+
+[ "dependencies"."tool-execution-contracts" ]
+"workspace" = true
+
+[ "dependencies"."agent-runtime-contracts" ]
+"workspace" = true
+
+[dependencies.agent-codec-openai-chat]
+path = "../../../../common/model-management/codec-openai-chat"
+
+[dependencies.agent-codec-openai-responses]
+path = "../../../../common/model-management/codec-openai-responses"
+
+[dependencies.agent-model-inference-support]
+path = "../../../../common/model-management/model-inference-support"
+
+[dependencies.model-providers-contracts]
+workspace = true
+
+[dependencies.bytes]
+version = "1"
+
+[dependencies.http]
+version = "1"
+
+[dependencies.http-body-util]
+version = "0.1"
+
+[dependencies.httpdate]
+version = "1"
+
+[dependencies.hyper]
+version = "1"
+features = ["client", "http1"]
+
+[dependencies.hyper-rustls]
+version = "0.27"
+default-features = false
+features = ["http1", "ring", "tls12"]
+
+[dependencies.rustls]
+version = "0.23"
+default-features = false
+features = ["ring", "std", "tls12"]
+
+[dependencies.rustls-native-certs]
+version = "0.8"
+
+[target.'cfg(windows)'.dependencies.schannel]
+version = "0.1"
+
+[dependencies.webpki-roots]
+version = "1"
+
+[dependencies.hyper-util]
+version = "0.1"
+features = ["client-legacy", "http1", "tokio"]
+
+[dependencies.serde]
+version = "1"
+features = ["derive"]
+
+[dependencies.sha2]
+version = "0.10"
+
+[dependencies.thiserror]
+version = "2"
+
+[dependencies.tracing]
+version = "0.1"
+
+[dev-dependencies.axum]
+version = "0.8"
+
+[dependencies.hex]
+version = "0.4"

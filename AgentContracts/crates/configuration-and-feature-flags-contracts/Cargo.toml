@@ -1,0 +1,16 @@
+[package]
+name = "configuration-and-feature-flags-contracts"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+description = "Domain ports and Service slots of the configuration_and_feature_flags unit"
+
+[dependencies]
+cordis-rs.workspace = true
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+futures-core = { version = "0.3" }
+thiserror = { version = "2" }
+serde_json = { version = "1", features = ["raw_value"] }
+num-bigint = { version = "0.4" }
+hex = { version = "0.4" }
+serde = { version = "1", features = ["derive"] }

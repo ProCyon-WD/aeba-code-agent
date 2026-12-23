@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeagent/schemas/boundary/PluginUnloadRequest.schema.json",
+  "title": "PluginUnloadRequest",
+  "description": "内核请求单元卸载一个插件。",
+  "type": "object",
+  "properties": {
+    "pluginId": {
+      "description": "插件标识。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "pluginId"
+  ],
+  "additionalProperties": false
+}

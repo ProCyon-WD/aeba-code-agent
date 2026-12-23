@@ -1,0 +1,57 @@
+
+[ "package" ]
+"name" = "codeagent-plugin-runtime-diagnostics"
+"version" = "0.1.0"
+"edition" = "2024"
+
+[ "package"."metadata" ]
+
+[ "package"."metadata"."codeagent" ]
+"domain" = "infrastructure"
+"plugin_id" = "runtime_diagnostics"
+"logical_plugins" = ["runtime_diagnostics"]
+
+[ "dependencies" ]
+agent-telemetry.workspace = true
+"futures-util" = "0.3"
+"tracing" = "0.1"
+
+[ "dependencies"."serde" ]
+"version" = "1"
+"features" = ["derive"]
+
+[ "dependencies"."serde_json" ]
+"version" = "1"
+
+[ "dependencies"."sha2" ]
+"version" = "0.10"
+
+[ "dependencies"."hex" ]
+"version" = "0.4"
+
+[ "dependencies"."zip" ]
+"version" = "9.0.5"
+"default-features" = false
+
+
+[ "dependencies"."core-contracts" ]
+"workspace" = true
+
+[ "dependencies"."tokio" ]
+"version" = "1"
+"features" = ["rt", "sync", "time"]
+
+[ "dependencies"."cordis-plugin-sdk" ]
+"workspace" = true
+
+[ "dev-dependencies" ]
+
+[ "dev-dependencies"."tokio" ]
+"version" = "1"
+"features" = ["macros", "rt-multi-thread", "time"]
+
+[ "dependencies"."core-plugin-catalog" ]
+"path" = "../../../../../crates/core/contracts/core-plugin-catalog"
+
+[ "dependencies"."agent-runtime-contracts" ]
+"workspace" = true
