@@ -69,9 +69,24 @@ RULE_ID=7
 cargo test --locked -p codeagent-plugin-aeba
 cargo test --locked -p codeagent-plugin-permission --test permission_rule_fallback
 cargo test --locked -p codeagent-plugin-permission-approval --test tool_permission_approval_chain
-cargo test --locked -p core-bootstrap --test integration host_assembly::aeba_
+cargo test --locked -p core-bootstrap --test integration -- host_assembly::aeba_ default_plan_order:: permission_events_stream::
 ```
 
-首个测试组验证独立插件、事件关联、路径和持久化。第二组验证扩展的调用顺序及失败回退。第三组使用真实文件工具、权限插件和审批插件，通过可计数的测试分类器验证激活后没有新增分类调用。第四组验证服务装配。
+首个测试组验证独立插件、事件关联、路径和持久化。第二组验证扩展的调用顺序及失败回退。第三组使用真实文件工具、权限插件和审批插件。它在 auto 模式下计数，检查命中创建规则后没有新增分类调用，并在 default 模式下验证已激活的编辑规则和关闭后的人工审批。第四组验证服务装配、启动顺序以及审批事件流。
+
+如果要运行完整的权限插件测试，原有的 `prompt_working_directories` 用例要求测试目录事先存在。可在独立的临时目录里运行，退出时自动清理。
+
+```sh
+(
+  set -eu
+  temp_root=$(mktemp -d)
+  trap 'rm -rf "$temp_root"' EXIT
+  export TMPDIR="$temp_root"
+  for name in session configured later; do
+    mkdir "$TMPDIR/codex-prompt-working-directories-$name"
+  done
+  cargo test --locked -p codeagent-plugin-permission
+)
+```
 
 新增插件已登记在插件清单和架构规模基线中。权限契约与引擎的新增代码用于区分未命中和显式询问、校验身份、处理超时和复核。装配计划与生成目录随清单同步，未提高全局检查阈值。

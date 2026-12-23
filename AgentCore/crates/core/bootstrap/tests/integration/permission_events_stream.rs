@@ -388,8 +388,7 @@ async fn sdv_working_directories_updates_reach_the_event_stream() {
     let route = format!("/api/v2/session/{SESSION}/working-directory");
     // 额外目录必须位于会话工作目录之外，否则添加接口会按“已在工作目录内”拒绝。
     let extra = tempfile::tempdir().unwrap();
-    let extra = extra.keep();
-    let path = extra.to_string_lossy().into_owned();
+    let path = extra.path().to_string_lossy().into_owned();
 
     let (status, body) = sdk_call(
         address,
@@ -447,7 +446,7 @@ async fn sdv_working_directories_updates_reach_the_event_stream() {
     .await;
     assert_eq!(status, 400, "{body}");
     assert!(
-        body["detail"]
+        body["error"]["message"]
             .as_str()
             .is_some_and(|detail| detail.contains("already accessible")),
         "{body}"
