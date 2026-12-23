@@ -10,7 +10,7 @@
 | [AgentContracts](AgentContracts/) | 公共执行协议、事件、服务接口、传输对象与 Schema | [契约约定](AgentContracts/AGENTS.md) |
 | [AgentCordis](AgentCordis/) | Cordis 运行时、插件 SDK、加载器与示例 | [框架约定](AgentCordis/AGENTS.md) |
 
-**范围。** 三个快照不含独立的 CodeAgentTUI 和设计仓。默认运行路径为 v2。这里维护的是后端与依赖的基线，尚未新增 AEBA 放行规则。上游工作流保留在各子目录的 `.github/`，不会自动成为本仓根级工作流。
+**范围。** 三个快照不含独立的 CodeAgentTUI 和设计仓。默认运行路径为 v2。本分支包含默认关闭的 [AEBA 个性化审批插件](docs/aeba.md)，通过本地命令管理，未改 TUI。上游工作流保留在各子目录的 `.github/`，不会自动成为本仓根级工作流。
 
 ## 先检查三个工作区
 

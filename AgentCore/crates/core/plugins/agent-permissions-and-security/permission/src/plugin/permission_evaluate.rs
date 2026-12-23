@@ -111,6 +111,7 @@ impl Plugin for PermissionEvaluatePlugin {
             .optional::<ConfigSchemaRegistry>()
             .optional::<SettingsWriter>()
             .optional::<core_runtime_services::LaunchContextService>()
+            .optional::<permission_contracts::PermissionRuleFallbackService>()
             .optional::<SessionService>()
             .optional::<SessionMetaService>()
             .optional::<LlmRuntimeService>()
@@ -658,14 +659,17 @@ impl Plugin for PermissionEvaluatePlugin {
             permission_contracts::PermissionExemptToolsService::new(exempt_tools.clone()),
         ))
         .map_err(std::io::Error::other)?;
-        let engine = Arc::new(EvaluatePermission::new(
-            Arc::new(CordisGetPermissionMode(ctx.context().clone())),
-            Arc::new(CordisGetPermissionCheckRules(ctx.context().clone())),
-            // 权限判断、可用模式查询和对外服务使用同一个会话权限状态对象。
-            shared_sessions.clone(),
-            config.clone(),
-        )
-        .with_exempt_tools(exempt_tools));
+        let engine = Arc::new(
+            EvaluatePermission::new(
+                Arc::new(CordisGetPermissionMode(ctx.context().clone())),
+                Arc::new(CordisGetPermissionCheckRules(ctx.context().clone())),
+                // 权限判断、可用模式查询和对外服务使用同一个会话权限状态对象。
+                shared_sessions.clone(),
+                config.clone(),
+            )
+            .with_rule_fallback(ctx.context().clone())
+            .with_exempt_tools(exempt_tools),
+        );
         // 额外工作目录由本领域注册系统提示词段注入内容：组装器不再接收目录清单。
         // 段落与权限判断共用同一个编排器，模型看到的目录就是判断时放行的目录。
         crate::prompt_section::register(&ctx, Arc::clone(&engine))?;
@@ -690,19 +694,15 @@ impl Plugin for PermissionEvaluatePlugin {
         ctx.on::<tool_execution_contracts::ToolAskEvent>(
             Listener::around(
                 move |_, request: tool_execution_contracts::ToolAskRequest, next| {
-                    use crate::permission_evaluate::handle_tool_execute_before::{
-                        pre_tool_decision, tool_call_from_policy,
-                    };
+                    use crate::permission_evaluate::handle_tool_execute_before::pre_tool_decision;
                     use tool_execution_contracts::{AskResolution, PreToolDecision};
                     let engine = authority.clone();
-                    let call = tool_call_from_policy(request.input().execution());
+                    let input = request.input().execution().clone();
+                    let name = input.call().name.as_str();
                     let approved_reasons = request.input().reasons().to_vec();
                     let exempt = crate::permission_evaluate::handle_tool_execute_before::is_exempt_from_permission(
-                        call.tool_name.as_str(),
-                    ) || engine.is_tool_exempt(
-                        request.input().execution().registration().source(),
-                        call.tool_name.as_str(),
-                    );
+                        name,
+                    ) || engine.is_tool_exempt(input.registration().source(), name);
                     Box::pin(async move {
                         let resolution = next.run(request).await?;
                         if !matches!(resolution, AskResolution::Allow) {
@@ -714,10 +714,10 @@ impl Plugin for PermissionEvaluatePlugin {
                         if exempt {
                             return Ok(resolution);
                         }
-                        let Ok(current) = engine.evaluate_permission(call).await else {
+                        let Ok(current) = engine.evaluate_tool(&input, true).await else {
                             return Ok(AskResolution::Unavailable);
                         };
-                        Ok(match pre_tool_decision(&current) {
+                        Ok(match pre_tool_decision(&current.decision) {
                             PreToolDecision::Allow => resolution,
                             PreToolDecision::Ask { reason }
                                 if approved_reasons.iter().any(|entry| {

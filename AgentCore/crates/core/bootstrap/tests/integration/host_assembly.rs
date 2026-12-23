@@ -1359,6 +1359,46 @@ async fn sandbox_orchestration_replacement_skips_the_default_mount() {
     assert_serving_slot_replacement(slot, slot).await;
 }
 
+/// mount_agent_runtime 和 serve_inner 都会调用 mount_permissions，AEBA 只能激活一次。
+#[tokio::test]
+async fn aeba_is_ready_before_the_permission_plugin_starts() {
+    use core_bootstrap::{AssemblyRequest, ShutdownReason, assemble};
+
+    let directory = tempfile::tempdir().unwrap();
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let host = HostAssembly::default().with_pre_assembly(ObserveMounts(observed.clone()));
+    let request = AssemblyRequest::new(directory.path(), "127.0.0.1:0".parse().unwrap(), "fixture")
+        .with_assembly(host);
+    let core = timeout(DEADLINE, assemble(request)).await.unwrap().unwrap();
+    assert!(!directory.path().join("aeba").try_exists().unwrap());
+    {
+        let mounts = observed.lock().unwrap();
+        let index = |name: &str| mounts.iter().position(|item| item == name).unwrap();
+        assert!(index("codeagent.aeba") < index("codeagent.permission"));
+        assert!(index("codeagent.permission") < index("codeagent.approval"));
+        for name in [
+            "codeagent.aeba",
+            "codeagent.permission",
+            "codeagent.approval",
+        ] {
+            assert_eq!(
+                mounts.iter().filter(|item| *item == name).count(),
+                1,
+                "{name}"
+            );
+        }
+    }
+    timeout(DEADLINE, core.shutdown(ShutdownReason::Requested))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn aeba_replacement_skips_the_default_mount() {
+    assert_serving_slot_replacement("aeba", "codeagent.aeba").await;
+}
+
 #[tokio::test]
 async fn task_list_replacement_is_selected_before_the_default_mount() {
     assert_serving_slot_replacement("codeagent.tools.task-list", "codeagent.tools.task-list").await;

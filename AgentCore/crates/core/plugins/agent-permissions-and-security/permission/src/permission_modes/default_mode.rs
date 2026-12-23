@@ -12,6 +12,9 @@ impl PermissionMode for DefaultMode {
     fn is_available<'a>(&'a self, session: &'a SessionSnapshot) -> PermissionFuture<'a, bool> {
         always_available(session)
     }
+    fn supports_rule_fallback(&self) -> bool {
+        true
+    }
     fn evaluate_permission_mode<'a>(
         &'a self,
         eval: &'a Evaluation,

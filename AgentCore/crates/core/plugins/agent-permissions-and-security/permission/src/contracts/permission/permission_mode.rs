@@ -35,6 +35,10 @@ pub trait PermissionMode: Send + Sync {
     fn confines_to_working_directories(&self) -> bool {
         true
     }
+    /// 是否接受扩展对未命中写操作补充允许票。新模式必须主动选择加入。
+    fn supports_rule_fallback(&self) -> bool {
+        false
+    }
     /// 根据规则判断结果、本次调用的输入和路径判断能力做出模式的决策（结果 B）。
     fn evaluate_permission_mode<'a>(
         &'a self,

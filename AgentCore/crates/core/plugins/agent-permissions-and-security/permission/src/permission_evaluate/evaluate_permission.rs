@@ -2,8 +2,11 @@
 use super::{
     check_path_in_working_directory::WorkingDirectories,
     check_permission_path_safety::{check_permission_path_safety, is_cd_git_combination},
-    check_system_permission_whitelist::check_system_permission_whitelist, config::PermissionConfig,
+    check_system_permission_whitelist::check_system_permission_whitelist,
+    config::PermissionConfig,
     get_permission_check_rules::get_permission_check_rules,
+    handle_tool_execute_before::tool_call_from_policy,
+    rule_fallback::ToolEvaluation,
 };
 use crate::contracts::permission::*;
 use serde_json::Value;
@@ -19,6 +22,8 @@ pub struct EvaluatePermission {
     sessions: Arc<dyn ManageSessionPermissionMode>,
     /// 编排配置。
     config: PermissionConfig,
+    /// 可选规则扩展的查找上下文。只为来自工具运行时的调用启用。
+    fallback_context: Option<cordis_plugin_sdk::Context>,
     /// 派发结论改写事件的上下文；没有时跳过改写。
     rewrite_context: Option<cordis_plugin_sdk::Context>,
     /// 派发退出 plan 模式拦截事件的上下文；没有时直接放行。
@@ -81,7 +86,13 @@ impl EvaluatePermission {
             rewrite_context,
             plan_mode_exit_context,
             exempt_tools: None,
+            fallback_context: None,
         }
+    }
+
+    pub(crate) fn with_rule_fallback(mut self, context: cordis_plugin_sdk::Context) -> Self {
+        self.fallback_context = Some(context);
+        self
     }
 
     /// 接入工具插件登记的豁免表；权限判断前按调用资料查表，命中则跳过判断。
@@ -94,7 +105,11 @@ impl EvaluatePermission {
     }
 
     /// 这次调用登记的工具是否豁免权限判断；没有登记表时一律不豁免。
-    pub(crate) fn is_tool_exempt(&self, source: &tool_execution_contracts::ToolSourceId, name: &str) -> bool {
+    pub(crate) fn is_tool_exempt(
+        &self,
+        source: &tool_execution_contracts::ToolSourceId,
+        name: &str,
+    ) -> bool {
         self.exempt_tools.as_ref().is_some_and(|registry| {
             tool_execution_contracts::ToolName::new(name)
                 .is_ok_and(|name| registry.is_exempt(source, &name))
@@ -111,17 +126,28 @@ impl EvaluatePermission {
         &self,
         request: FrozenToolCall,
     ) -> Result<PermissionDecision, PermissionError> {
-        self.evaluate_permission_with_source(request)
+        self.evaluate_permission_with_source(request, None)
             .await
             .map(|summary| summary.decision)
     }
 
-    /// 与 [Self::evaluate_permission] 相同，另外给出结论由哪一层做出。
-    pub(crate) async fn evaluate_permission_with_source(
+    /// 首次判断与批准后的复核使用同一份不可变工具注册、身份和改写后的入参。
+    pub(crate) async fn evaluate_tool(
+        &self,
+        input: &tool_execution_contracts::ToolPolicyInput,
+        is_recheck: bool,
+    ) -> Result<DecisionSummary, PermissionError> {
+        let tool = ToolEvaluation { input, is_recheck };
+        self.evaluate_permission_with_source(tool_call_from_policy(input), Some(tool))
+            .await
+    }
+
+    async fn evaluate_permission_with_source(
         &self,
         request: FrozenToolCall,
+        tool: Option<ToolEvaluation<'_>>,
     ) -> Result<DecisionSummary, PermissionError> {
-        let summary = self.evaluate_permission_core(request).await?;
+        let summary = self.evaluate_permission_core(request, tool).await?;
         let original_decision = summary.decision.clone();
         let decision = self
             .rewrite_decision(summary.decision, &summary.request)
@@ -137,6 +163,7 @@ impl EvaluatePermission {
     async fn evaluate_permission_core(
         &self,
         mut request: FrozenToolCall,
+        tool: Option<ToolEvaluation<'_>>,
     ) -> Result<DecisionSummary, PermissionError> {
         // TODO(权限事件生命周期)：上游超时/取消如何传入并影响评估，待真实事件契约确认。
         // 1. 按 sessionId 从本插件的状态表取得会话权限状态（当前模式、工作目录等）。
@@ -216,7 +243,25 @@ impl EvaluatePermission {
         };
         // 7. 第 1 步：规则判断，得到结果 A。一期只有规则这一个检查项；没有检查项时结果为询问。
         let rule_result = match policies.first() {
-            Some(policy) => policy.evaluate(&eval).await?,
+            Some(policy) => match policy.evaluate_match(&eval).await? {
+                Some(result) => result,
+                None => {
+                    if self.config.interactive
+                        && mode.supports_rule_fallback()
+                        && let (Some(context), Some(tool)) = (&self.fallback_context, tool)
+                        && tool
+                            .fallback_allows(context, &eval, &policies, &directories)
+                            .await
+                    {
+                        VoteWithReason {
+                            vote: DecisionVote::Allow,
+                            reason: "rule fallback allowed the operation".into(),
+                        }
+                    } else {
+                        VoteWithReason::no_rule_matched()
+                    }
+                }
+            },
             None => VoteWithReason {
                 vote: DecisionVote::Ask,
                 reason: "no rule check is configured".into(),

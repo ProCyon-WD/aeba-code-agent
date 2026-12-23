@@ -13,6 +13,7 @@ pub mod events;
 pub mod pending_asks;
 pub mod plan_mode_exit;
 pub mod rule_editing;
+pub mod rule_fallback;
 pub mod tool_exempt;
 
 pub use ask_extras::{PermissionAskExtrasArgs, PermissionRequestWillAsk};
@@ -25,14 +26,18 @@ pub use pending_asks::{
     CountPendingPermissionAsks, PendingAsksError, PendingPermissionAsksService,
 };
 pub use plan_mode_exit::{PlanModeExitDecision, PlanModeExitEvent, PlanModeExitRequest};
-pub use tool_exempt::{
-    ManagePermissionExemptTools, PermissionExemptRegistration, PermissionExemptToolsService,
-};
 pub use rule_editing::{
     AddPermissionRuleReceipt, AddPermissionRuleRequest, DecisionVote, DeletePermissionRuleRequest,
     EditPermissionRules, EditPermissionRulesService, ListPermissionRulesQuery, PermissionError,
     PermissionFuture, PermissionRuleItem, PermissionRuleSource, PermissionRuleValue, RuleBehavior,
     RulesOfSource,
+};
+pub use rule_fallback::{
+    PermissionRuleFallback, PermissionRuleFallbackService, RuleFallbackDecision, RuleFallbackError,
+    RuleFallbackRequest,
+};
+pub use tool_exempt::{
+    ManagePermissionExemptTools, PermissionExemptRegistration, PermissionExemptToolsService,
 };
 
 /// 拒绝分类码：由权限插件按拒绝来源写入 `PreToolDecision::Deny.code`，并贯通到

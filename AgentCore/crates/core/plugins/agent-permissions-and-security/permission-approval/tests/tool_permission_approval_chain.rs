@@ -1,9 +1,9 @@
 //! 工具调用到权限审批的整条链路：真实的文件工具或 Bash、工具运行时、配置、权限和审批插件装在同一个
 //! 运行时里，工具调用从工具运行时的公开接口进入，验证各种权限模式下权限判断和审批的结果。
 //!
-//! 每条链路只挂载一个真实工具。工具运行时目前把入参改写事件只送给最先登记的改写器，多个带入参改写器的
-//! 工具不能共用一个运行时；见 [`several_tools_with_input_rewriters_share_one_runtime`]。
+//! 常规用例单独挂载工具。AEBA 用例通过内置文件套件挂载 Read、Write 和 Edit，保留同会话的文件版本。
 pub mod support;
+use codeagent_plugin_aeba::manage;
 use codeagent_plugin_permission::contracts::permission::{
     DecisionVote, Evaluation, PermissionFuture,
 };
@@ -499,6 +499,155 @@ async fn auto_mode_asks_the_user_when_the_classifier_cannot_decide() {
         std::fs::read_to_string(chain.workspace.join("auto.txt")).unwrap(),
         "classified\n"
     );
+}
+
+/// 审批答复异步入库。等到 learn 能读到这次批准，再从 review 中取出待激活的 ID。
+async fn learn_candidate(dir: &std::path::Path, operation: &str) -> i64 {
+    use std::time::Duration;
+    let review = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            manage(dir, "learn").unwrap();
+            let review = manage(dir, "review").unwrap();
+            if review.contains("candidate") {
+                break review;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Once should yield an AEBA candidate");
+    assert!(
+        review.contains("notes.txt") && review.contains(&format!("operation={operation:?}")),
+        "{review}"
+    );
+    review.split_whitespace().next().unwrap().parse().unwrap()
+}
+
+/// SDV for the AEBA fallback on a real Write in auto mode.
+/// # Brief
+/// A Once reply supplies evidence. Activating its exact create rule skips classification
+/// and approval on the next create. Revoking it restores both checks.
+#[tokio::test]
+async fn aeba_skips_auto_classifier_for_activated_create_until_revoked() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct AskingClassifier(AtomicUsize);
+    impl AutoClassifier for AskingClassifier {
+        fn classify<'a>(&'a self, _: &'a Evaluation) -> PermissionFuture<'a, AutoClassify> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async { Ok(AutoClassify::Ask) })
+        }
+    }
+
+    let data = tempfile::tempdir().unwrap();
+    let dir = data.path();
+    manage(dir, "on").unwrap();
+    let classifier = Arc::new(AskingClassifier(AtomicUsize::new(0)));
+    let chain = Chain::mount_aeba_files(
+        PermissionConfig {
+            auto_classifier: Some(classifier.clone()),
+            ..PermissionConfig::default()
+        },
+        dir,
+    )
+    .await;
+    chain.set_mode("auto").await;
+    let path = chain.workspace.join("notes.txt");
+    let create = |id: &str| {
+        chain.call(
+            "Write",
+            id,
+            json!({"file_path": "notes.txt", "content": id}),
+        )
+    };
+
+    let first = chain.start(create("first"));
+    let pending = chain.wait_pending().await;
+    assert_eq!(pending.call_id.as_deref(), Some("first"));
+    assert!(classifier.0.load(Ordering::Relaxed) > 0);
+    assert!(!path.exists());
+    chain.reply(&pending.id, ReplyChoice::Once).await;
+    completed(verdict(&first.await.unwrap()), "initial create");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "first");
+
+    let id = learn_candidate(dir, "create").await;
+    manage(dir, &format!("activate {id}")).unwrap();
+
+    // 首次人工批准后可能复核分类。以已完成的首次调用为基准，只测第二次调用的增量。
+    let before = classifier.0.load(Ordering::Relaxed);
+    std::fs::remove_file(&path).unwrap();
+    let second = run_without_approval(&chain, create("second"), "activated create").await;
+    completed(second, "activated create");
+    assert_eq!(classifier.0.load(Ordering::Relaxed), before);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
+    assert_no_pending(&chain).await;
+
+    manage(dir, &format!("revoke {id}")).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let third = chain.start(create("third"));
+    let pending = chain.wait_pending().await;
+    assert_eq!(pending.call_id.as_deref(), Some("third"));
+    assert!(classifier.0.load(Ordering::Relaxed) > before);
+    chain.reply(&pending.id, ReplyChoice::Reject).await;
+    denied(verdict(&third.await.unwrap()), "revoked create");
+    assert!(!path.exists());
+    assert_no_pending(&chain).await;
+}
+
+/// SDV for AEBA candidate and activation states on Edit in default mode.
+/// # Brief
+/// Read the file in this session. A candidate still asks, an activated edit runs directly,
+/// and switching AEBA off restores the normal approval flow.
+#[tokio::test]
+async fn aeba_default_edit_requires_activation_and_asks_again_when_disabled() {
+    let data = tempfile::tempdir().unwrap();
+    let dir = data.path();
+    manage(dir, "on").unwrap();
+    let chain = Chain::mount_aeba_files(PermissionConfig::default(), dir).await;
+    chain.set_mode("default").await;
+    let path = chain.workspace.join("notes.txt");
+    std::fs::write(&path, "original").unwrap();
+    let read = run_without_approval(&chain, read_call(&chain, "notes.txt"), "initial Read").await;
+    let result = completed(read, "initial Read");
+    assert!(
+        !result.is_error && result.content.contains("original"),
+        "{result:?}"
+    );
+
+    let edit = |old: &str, new: &str| {
+        chain.call(
+            "Edit",
+            new,
+            json!({"file_path": "notes.txt", "old_string": old, "new_string": new}),
+        )
+    };
+    let approve = async |old: &str, new: &str| {
+        let invocation = chain.start(edit(old, new));
+        let pending = chain.wait_pending().await;
+        assert_eq!(pending.call_id.as_deref(), Some(new));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        chain.reply(&pending.id, ReplyChoice::Once).await;
+        completed(verdict(&invocation.await.unwrap()), "Edit after Once");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), new);
+    };
+    approve("original", "first").await;
+    let id = learn_candidate(dir, "edit").await;
+    approve("first", "second").await;
+
+    manage(dir, &format!("activate {id}")).unwrap();
+    let direct = run_without_approval(&chain, edit("second", "third"), "activated Edit").await;
+    completed(direct, "activated Edit");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "third");
+    assert_no_pending(&chain).await;
+
+    manage(dir, "off").unwrap();
+    let last = chain.start(edit("third", "fourth"));
+    let pending = chain.wait_pending().await;
+    assert_eq!(pending.call_id.as_deref(), Some("fourth"));
+    chain.reply(&pending.id, ReplyChoice::Reject).await;
+    denied(verdict(&last.await.unwrap()), "Edit with AEBA disabled");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "third");
+    assert_no_pending(&chain).await;
 }
 
 /// SDV for auto mode with a denying classifier.

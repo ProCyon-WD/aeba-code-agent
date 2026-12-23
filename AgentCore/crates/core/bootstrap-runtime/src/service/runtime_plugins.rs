@@ -528,6 +528,25 @@ pub(super) async fn mount_permissions(
         return Ok(());
     }
 
+    // 权限插件把 AEBA 的回退服务声明为可选依赖。须先发布服务，避免权限插件在启动时重启。
+    // 策略数据只使用宿主数据目录下的固定路径，不从工作区或会话目录读取。
+    let slot = codeagent_plugin_aeba::PLUGIN_ID;
+    if let Some(mount) = super::host_assembly::take_serving_replacement(&runtime.context(), slot)? {
+        super::host_assembly::mount_selected_replacement(slot, mount, runtime, data_dir).await?;
+    } else if !matches!(
+        runtime
+            .mount(
+                PluginId::from(slot),
+                codeagent_plugin_aeba::AebaPlugin,
+                data_dir.join("aeba"),
+            )
+            .await,
+        Ok(FiberState::Active)
+    ) {
+        // 可选插件不可用时保留原有审批链，清理可能已登记的监听器和服务。
+        runtime.unmount(&PluginId::from(slot)).await?;
+        tracing::warn!("AEBA is unavailable. The existing permission policy remains active.");
+    }
     // 工具运行时已挂载时，把它的授权范围交给权限插件，权限插件据此登记 plan 模式的两个工具。
     let permission_config = codeagent_plugin_permission::PermissionConfig {
         tool_scope: state

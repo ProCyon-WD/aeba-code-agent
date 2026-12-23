@@ -409,6 +409,13 @@ pub const BUILTIN_PLUGINS: &[LogicalPluginDescriptor] = &[
         delivered: true,
     },
     LogicalPluginDescriptor {
+        plugin_id: "aeba",
+        domain: "agent-permissions-and-security",
+        directory: "crates/core/plugins/agent-permissions-and-security/aeba",
+        crate_name: Some("codeagent_plugin_aeba"),
+        delivered: true,
+    },
+    LogicalPluginDescriptor {
         plugin_id: "cli_plugin_commands",
         domain: "interfaces-and-services",
         directory: "crates/core/plugins/interfaces-and-services/cli-plugin-commands",

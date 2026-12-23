@@ -176,10 +176,7 @@ pub async fn handle_tool_execute_before(
     if evaluate.is_tool_exempt(input.registration().source(), call.name.as_str()) {
         return Ok(PreToolDecision::Allow);
     }
-    let summary = match evaluate
-        .evaluate_permission_with_source(tool_call_from_policy(input))
-        .await
-    {
+    let summary = match evaluate.evaluate_tool(input, false).await {
         Ok(summary) => summary,
         Err(error) => {
             agent_telemetry::event!(

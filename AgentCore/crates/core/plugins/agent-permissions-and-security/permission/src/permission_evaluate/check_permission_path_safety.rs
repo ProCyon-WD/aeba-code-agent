@@ -52,12 +52,10 @@ async fn match_virtual_rule(
     let Some(policy) = policies.first() else {
         return Ok(None);
     };
-    let result = policy.evaluate(&virtual_eval).await?;
-    Ok(if result.reason == "no rule matched" {
-        None
-    } else {
-        Some(result.vote)
-    })
+    Ok(policy
+        .evaluate_match(&virtual_eval)
+        .await?
+        .map(|result| result.vote))
 }
 
 /// 按顺序执行路径安全检查并返回最终结果。

@@ -77,6 +77,11 @@ impl PermissionMode for CallableMode {
             .call(|s, _| s.0.confines_to_working_directories())
             .unwrap_or(true)
     }
+    fn supports_rule_fallback(&self) -> bool {
+        self.service
+            .call(|s, _| s.0.supports_rule_fallback())
+            .unwrap_or(false)
+    }
     fn evaluate_permission_mode<'a>(
         &'a self,
         eval: &'a Evaluation,

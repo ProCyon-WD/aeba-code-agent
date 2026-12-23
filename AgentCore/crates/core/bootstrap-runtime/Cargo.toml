@@ -367,6 +367,9 @@ workspace = true
 [ "dependencies"."codeagent-plugin-permission-approval" ]
 "path" = "../plugins/agent-permissions-and-security/permission-approval"
 
+[ "dependencies"."codeagent-plugin-aeba" ]
+"path" = "../plugins/agent-permissions-and-security/aeba"
+
 [ "dependencies"."codeagent-plugin-cli-integration" ]
 "path" = "../plugins/interfaces-and-services/cli-integration"
 

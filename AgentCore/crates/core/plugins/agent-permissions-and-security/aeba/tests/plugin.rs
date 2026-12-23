@@ -1,0 +1,331 @@
+//! Exercise the real Cordis service, approval events and local administration.
+use codeagent_plugin_aeba::{AebaPlugin, manage};
+use cordis_plugin_sdk::{Context, Runtime};
+use core_contracts::AgentIdentity;
+use permission_contracts::{
+    PermissionRuleFallback, PermissionRuleFallbackService, RuleFallbackDecision as Vote,
+    RuleFallbackRequest, events::*,
+};
+use serde_json::json;
+use std::{fs, path::Path};
+
+fn request(root: &Path) -> RuleFallbackRequest {
+    RuleFallbackRequest {
+        subject_id: "agent_runtime".into(),
+        workspace_id: None,
+        session_id: "main".into(),
+        agent_id: "main".into(),
+        run_id: Some("run".into()),
+        turn_id: "turn".into(),
+        call_id: "c1".into(),
+        mode_id: "auto".into(),
+        tool_name: "Edit".into(),
+        tool_source: "codeagent/tool/edit".into(),
+        target_path: root.join("README.md"),
+        working_directory: root.to_owned(),
+        is_read_only: false,
+        overwrite: None,
+        is_recheck: false,
+    }
+}
+
+async fn check(ctx: &Context, call: &RuleFallbackRequest) -> Vote {
+    ctx.get::<PermissionRuleFallbackService>()
+        .unwrap()
+        .call_async(|s, _| async move { s.evaluate(call).await })
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+fn reply(ctx: &Context, call: &RuleFallbackRequest, id: &str, answer: Option<PermissionReply>) {
+    reply_in(ctx, call, id, answer, None, None);
+}
+
+fn reply_in(
+    ctx: &Context,
+    call: &RuleFallbackRequest,
+    id: &str,
+    answer: Option<PermissionReply>,
+    asked_workspace: Option<&str>,
+    resolved_workspace: Option<&str>,
+) {
+    let identity = AgentIdentity {
+        agent_id: call.agent_id.clone().into(),
+        main_agent_id: call.agent_id.clone().into(),
+        session_id: call.session_id.clone().into(),
+        main_session_id: call.session_id.clone().into(),
+        ..Default::default()
+    };
+    let mut args = json!({"file_path":call.target_path,"content":"private text"});
+    if let Some(flag) = call.overwrite {
+        args["overwrite"] = json!(flag);
+    }
+    let mut event = PermissionRequestAsked::envelope(
+        format!("ask-{id}"),
+        "2026-01-01T00:00:00Z".into(),
+        Some(&call.session_id),
+        asked_workspace,
+        PermissionRequestAskedProperties {
+            request_id: id.into(),
+            tool: call.tool_name.clone(),
+            input: args.as_object().unwrap().clone(),
+            extras: Default::default(),
+            patterns: vec![],
+            always: vec![],
+            call_id: Some(call.call_id.clone()),
+            message_id: None,
+            identity: Some(identity.clone()),
+        },
+    );
+    event.workspace = asked_workspace.map(str::to_owned);
+    ctx.emit::<PermissionRequestAsked>(event).unwrap();
+    let mut event = PermissionRequestResolved::envelope(
+        format!("reply-{id}"),
+        "2026-01-01T00:00:01Z".into(),
+        Some(&call.session_id),
+        resolved_workspace,
+        PermissionRequestResolvedProperties {
+            request_id: id.into(),
+            outcome: match answer {
+                None => PermissionRequestOutcome::Expired,
+                Some(PermissionReply::Reject) => PermissionRequestOutcome::Rejected,
+                _ => PermissionRequestOutcome::Approved,
+            },
+            reply: answer,
+            extras: Default::default(),
+            revision: 1,
+            identity: Some(identity),
+        },
+    );
+    event.workspace = resolved_workspace.map(str::to_owned);
+    ctx.emit::<PermissionRequestResolved>(event).unwrap();
+}
+
+#[tokio::test]
+async fn approval_is_evidence_until_activated_and_revocation_is_live() {
+    let data = tempfile::tempdir().unwrap();
+    let dir = data.path();
+    let root = dir.canonicalize().unwrap();
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let ctx = runtime.context();
+    let handle = ctx.plugin(AebaPlugin, dir.join("aeba")).await.unwrap();
+    handle.ready().await.unwrap();
+    let mut edit = request(&root);
+    fs::write(&edit.target_path, "initial").unwrap();
+    assert_eq!(check(&ctx, &edit).await, Vote::Abstain);
+    assert!(!dir.join("aeba").exists());
+    manage(dir, "on").unwrap();
+    assert_eq!(check(&ctx, &edit).await, Vote::Abstain);
+    reply(&ctx, &edit, "approved", Some(PermissionReply::Once));
+    // Queue a recheck as an ordering barrier for asynchronous evidence storage.
+    edit.is_recheck = true;
+    assert_eq!(check(&ctx, &edit).await, Vote::Abstain);
+    assert!(manage(dir, "review").unwrap().contains("暂无"));
+    manage(dir, "learn").unwrap();
+    let review = manage(dir, "review").unwrap();
+    assert!(
+        review.contains("1 candidate") && review.contains("README.md"),
+        "{review}"
+    );
+    assert!(!review.contains("private text"));
+    edit.is_recheck = false;
+    edit.call_id = "c2".into();
+    assert_eq!(check(&ctx, &edit).await, Vote::Abstain);
+    manage(dir, "activate 1").unwrap();
+    assert_eq!(check(&ctx, &edit).await, Vote::Allow);
+    edit.is_recheck = true;
+    assert_eq!(check(&ctx, &edit).await, Vote::Allow);
+    assert!(manage(dir, "list").unwrap().contains("hits=1"));
+    edit.is_recheck = false;
+    edit.mode_id = "default".into();
+    assert_eq!(check(&ctx, &edit).await, Vote::Allow);
+    for case in 0..5 {
+        let mut changed = edit.clone();
+        match case {
+            0 => changed.tool_source = "mcp/unknown/edit".into(),
+            1 => changed.mode_id = "plan".into(),
+            2 => changed.subject_id = "other".into(),
+            3 => changed.workspace_id = Some("other".into()),
+            _ => {
+                changed.tool_name = "Write".into();
+                changed.tool_source = "codeagent/tool/write".into();
+                changed.overwrite = Some(true);
+            }
+        }
+        assert_eq!(check(&ctx, &changed).await, Vote::Abstain);
+    }
+    manage(dir, "off").unwrap();
+    assert_eq!(check(&ctx, &edit).await, Vote::Abstain);
+    manage(dir, "on").unwrap();
+    manage(dir, "revoke 1").unwrap();
+    assert_eq!(check(&ctx, &edit).await, Vote::Abstain);
+    handle.dispose().await.unwrap();
+    assert!(ctx.get::<PermissionRuleFallbackService>().is_err());
+}
+
+#[tokio::test]
+async fn only_matching_real_replies_create_candidates_and_create_is_not_overwrite() {
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path().canonicalize().unwrap();
+    manage(&root, "on").unwrap();
+    manage(&root, "auto-learn on").unwrap();
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let ctx = runtime.context();
+    let handle = ctx.plugin(AebaPlugin, root.join("aeba")).await.unwrap();
+    handle.ready().await.unwrap();
+    let mut write = request(&root);
+    write.tool_name = "Write".into();
+    write.tool_source = "codeagent/tool/write".into();
+    reply(&ctx, &write, "no-preflight", Some(PermissionReply::Once));
+    assert_eq!(check(&ctx, &write).await, Vote::Abstain);
+    reply(&ctx, &write, "expired", None);
+    assert_eq!(check(&ctx, &write).await, Vote::Abstain);
+    let mut wrong = write.clone();
+    wrong.target_path = root.join("other.md");
+    reply(&ctx, &wrong, "wrong-target", Some(PermissionReply::Once));
+    assert_eq!(check(&ctx, &write).await, Vote::Abstain);
+    assert!(manage(&root, "review").unwrap().contains("暂无"));
+    reply(&ctx, &write, "real", Some(PermissionReply::Once));
+    assert_eq!(check(&ctx, &write).await, Vote::Abstain);
+    assert!(manage(&root, "review").unwrap().contains("1 candidate"));
+    manage(&root, "activate 1").unwrap();
+    assert_eq!(check(&ctx, &write).await, Vote::Allow);
+    fs::write(&write.target_path, "new").unwrap();
+    assert_eq!(check(&ctx, &write).await, Vote::Abstain);
+    write.overwrite = Some(true);
+    assert_eq!(check(&ctx, &write).await, Vote::Abstain);
+    reply(&ctx, &write, "overwrite", Some(PermissionReply::Once));
+    assert_eq!(check(&ctx, &write).await, Vote::Abstain);
+    manage(&root, "activate 2").unwrap();
+    assert_eq!(check(&ctx, &write).await, Vote::Allow);
+    reply(&ctx, &write, "reject", Some(PermissionReply::Reject));
+    assert_eq!(check(&ctx, &write).await, Vote::Abstain);
+}
+
+#[tokio::test]
+async fn protected_and_ambiguous_targets_cannot_be_learned() {
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path().canonicalize().unwrap();
+    manage(&root, "on").unwrap();
+    manage(&root, "auto-learn on").unwrap();
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let ctx = runtime.context();
+    let handle = ctx.plugin(AebaPlugin, root.join("aeba")).await.unwrap();
+    handle.ready().await.unwrap();
+    let mut call = request(&root);
+    fs::create_dir(root.join("sub")).unwrap();
+    for name in [
+        "id_rsa",
+        ".env",
+        "sub/.private",
+        "secrets.json",
+        "server.pem",
+        "normal",
+    ] {
+        fs::write(root.join(name), "test").unwrap();
+    }
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("file.md"), "test").unwrap();
+    let mut targets = [
+        "id_rsa",
+        ".env",
+        "sub/.private",
+        "secrets.json",
+        "server.pem",
+        "sub/../normal",
+        "missing",
+    ]
+    .into_iter()
+    .map(|p| root.join(p))
+    .collect::<Vec<_>>();
+    targets.push(outside.path().join("file.md"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(outside.path(), root.join("linked")).unwrap();
+        symlink(root.join("normal"), root.join("alias")).unwrap();
+        fs::hard_link(root.join("normal"), root.join("hard")).unwrap();
+        targets.extend([
+            root.join("linked/file.md"),
+            root.join("alias"),
+            root.join("hard"),
+        ]);
+    }
+    for (i, path) in targets.into_iter().enumerate() {
+        call.target_path = path;
+        call.call_id = format!("bad-{i}");
+        assert_eq!(check(&ctx, &call).await, Vote::Abstain);
+        reply(
+            &ctx,
+            &call,
+            &format!("reply-{i}"),
+            Some(PermissionReply::Once),
+        );
+    }
+    call.is_recheck = true;
+    assert_eq!(check(&ctx, &call).await, Vote::Abstain);
+    assert!(manage(&root, "review").unwrap().contains("暂无"));
+}
+
+#[tokio::test]
+async fn changing_a_learned_file_to_a_link_cannot_reuse_the_grant() {
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path().canonicalize().unwrap();
+    manage(&root, "on").unwrap();
+    manage(&root, "auto-learn on").unwrap();
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let ctx = runtime.context();
+    let handle = ctx.plugin(AebaPlugin, root.join("aeba")).await.unwrap();
+    handle.ready().await.unwrap();
+    let edit = request(&root);
+    fs::write(&edit.target_path, "old").unwrap();
+    assert_eq!(check(&ctx, &edit).await, Vote::Abstain);
+    reply(&ctx, &edit, "original", Some(PermissionReply::Once));
+    assert_eq!(check(&ctx, &edit).await, Vote::Abstain);
+    manage(&root, "activate 1").unwrap();
+    assert_eq!(check(&ctx, &edit).await, Vote::Allow);
+    fs::remove_file(&edit.target_path).unwrap();
+    let another = root.join("different");
+    fs::write(&another, "private").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&another, &edit.target_path).unwrap();
+    #[cfg(not(unix))]
+    fs::create_dir(&edit.target_path).unwrap();
+    assert_eq!(check(&ctx, &edit).await, Vote::Abstain);
+}
+
+#[tokio::test]
+async fn both_approval_events_must_belong_to_the_preflight_workspace() {
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path().canonicalize().unwrap();
+    manage(&root, "on").unwrap();
+    manage(&root, "auto-learn on").unwrap();
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let ctx = runtime.context();
+    let handle = ctx.plugin(AebaPlugin, root.join("aeba")).await.unwrap();
+    handle.ready().await.unwrap();
+    let mut call = request(&root);
+    call.workspace_id = Some("workspace-a".into());
+    fs::write(&call.target_path, "initial").unwrap();
+    for (id, asked, resolved) in [
+        ("other-ask", "workspace-b", "workspace-a"),
+        ("other-reply", "workspace-a", "workspace-b"),
+    ] {
+        call.call_id = id.into();
+        assert_eq!(check(&ctx, &call).await, Vote::Abstain);
+        reply_in(
+            &ctx,
+            &call,
+            id,
+            Some(PermissionReply::Once),
+            Some(asked),
+            Some(resolved),
+        );
+        assert_eq!(check(&ctx, &call).await, Vote::Abstain);
+        assert!(manage(&root, "review").unwrap().contains("暂无"));
+    }
+    reply(&ctx, &call, "same-workspace", Some(PermissionReply::Once));
+    assert_eq!(check(&ctx, &call).await, Vote::Abstain);
+    assert!(manage(&root, "review").unwrap().contains("1 candidate"));
+}

@@ -1235,6 +1235,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "codeagent-plugin-aeba"
+version = "0.1.0"
+dependencies = [
+ "cordis-plugin-sdk",
+ "core-contracts",
+ "core-plugin-catalog",
+ "permission-contracts",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "codeagent-plugin-agent-kernel"
 version = "0.1.0"
 dependencies = [
@@ -2359,6 +2373,7 @@ dependencies = [
  "agent-runtime-contracts",
  "agent-telemetry",
  "axum",
+ "codeagent-plugin-aeba",
  "codeagent-plugin-cac-llm",
  "codeagent-plugin-configuration-and-feature-flags",
  "codeagent-plugin-environment-management",
@@ -3960,6 +3975,7 @@ dependencies = [
  "cmdline-contracts",
  "codeagent-compatibility-plugin-host-manager",
  "codeagent-extension-assets",
+ "codeagent-plugin-aeba",
  "codeagent-plugin-agent-kernel",
  "codeagent-plugin-agent-runtime",
  "codeagent-plugin-agent-team",

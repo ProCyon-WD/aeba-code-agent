@@ -416,6 +416,13 @@
       "delivery": "mvp"
     },
     {
+      "plugin_id": "aeba",
+      "domain": "agent-permissions-and-security",
+      "directory": "crates/core/plugins/agent-permissions-and-security/aeba",
+      "package": "codeagent-plugin-aeba",
+      "delivery": "mvp"
+    },
+    {
       "plugin_id": "cli_plugin_commands",
       "domain": "interfaces-and-services",
       "directory": "crates/core/plugins/interfaces-and-services/cli-plugin-commands",

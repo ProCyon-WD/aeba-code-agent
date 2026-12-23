@@ -1,5 +1,7 @@
-//! 规则模块作为一个可选检查项接入权限判断：按“进程级 → 工作区级 → 会话级”的顺序取规则并判断。
-use super::manage_permission_rules::{ManagePermissionRules, evaluate_permission_rules};
+//! 规则模块作为一个可选检查项接入权限判断：按“进程级 → 工作区级 → 会话级 → 运行级”的顺序取规则并判断。
+use super::manage_permission_rules::{
+    ManagePermissionRules, evaluate_permission_rules, session_rule_scope,
+};
 use crate::contracts::permission::*;
 use std::sync::Arc;
 
@@ -64,8 +66,19 @@ impl PermissionPolicy for EvaluatePermissionRules {
             policy_id: "rules".into(),
         }
     }
-    // 判断时按“进程级 → 工作区级 → 会话级”取齐三层规则，避免切换模式或目录时混用。
     fn evaluate<'a>(&'a self, eval: &'a Evaluation) -> PermissionFuture<'a, VoteWithReason> {
+        Box::pin(async move {
+            Ok(self
+                .evaluate_match(eval)
+                .await?
+                .unwrap_or_else(VoteWithReason::no_rule_matched))
+        })
+    }
+
+    fn evaluate_match<'a>(
+        &'a self,
+        eval: &'a Evaluation,
+    ) -> PermissionFuture<'a, Option<VoteWithReason>> {
         Box::pin(async move {
             let mut layers = Vec::new();
             layers.push(self.rules.snapshot(process_rule_scope()).await?);
@@ -82,7 +95,12 @@ impl PermissionPolicy for EvaluatePermissionRules {
                 }
                 layers.push(self.rules.snapshot(workspace_rule_scope(directory)).await?);
             }
-            layers.push(self.rules.snapshot(eval.request.scope.clone()).await?);
+            // snapshot 优先解析 run。这里显式选取会话作用域，避免重复加载运行规则并遗漏会话规则。
+            layers.push(
+                self.rules
+                    .snapshot(session_rule_scope(&eval.request.scope.session))
+                    .await?,
+            );
             if let Some(run) = eval
                 .request
                 .scope

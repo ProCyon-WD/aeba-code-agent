@@ -100,7 +100,7 @@ use identity_and_credentials_contracts::services::DeviceCredentials;
 use mcp_contracts::McpService;
 use permission_contracts::directory_scope::SessionDirectoryScopeService;
 use permission_contracts::{
-    PendingPermissionAsksService, SessionPermissionModeQueryService,
+    PendingPermissionAsksService, PermissionRuleFallbackService, SessionPermissionModeQueryService,
     SessionPermissionModeSwitchService,
 };
 use plugin_management_contracts::PluginManagementService;
@@ -508,10 +508,12 @@ fn default_serve_phase(plan: &mut AssemblyPlan) {
             .requires(ContextAttachmentsService::NAME)
             .requires(ToolRuntimeService::NAME),
     );
+    plan.push(PlanEntry::new("aeba", Batch::Domain).provides(PermissionRuleFallbackService::NAME));
     // 权限插件发布 session-controller 与 agent-coordination 的可选依赖，必须先于
     // 二者挂载。权限评估自身只依赖核心配置（可选），这里不重复声明模型路径依赖。
     plan.push(
         service::<SessionPermissionModeService>(Batch::Domain)
+            .optional(PermissionRuleFallbackService::NAME)
             .provides(SessionPermissionModeSwitchService::NAME)
             .provides(SessionPermissionModeQueryService::NAME)
             .provides(EditPermissionRulesService::NAME)

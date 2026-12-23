@@ -48,6 +48,15 @@ pub struct VoteWithReason {
     pub reason: String,
 }
 
+impl VoteWithReason {
+    pub(crate) fn no_rule_matched() -> Self {
+        Self {
+            vote: DecisionVote::Ask,
+            reason: "no rule matched".into(),
+        }
+    }
+}
+
 /// Materials for the caller to create a separate approval request.
 /// 询问时的展示内容；由审批插件在处理工具询问事件时从调用资料生成。
 #[derive(Clone, Debug, Eq, PartialEq)]

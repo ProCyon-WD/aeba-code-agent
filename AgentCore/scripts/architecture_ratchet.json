@@ -156,7 +156,7 @@
     },
     {
       "crate": "crates/core/bootstrap-plan",
-      "lines": 1044,
+      "lines": 1046,
       "islands": 3,
       "pub_fanout": 5
     },
@@ -218,7 +218,7 @@
     },
     {
       "crate": "crates/core/contracts/core-plugin-catalog",
-      "lines": 630,
+      "lines": 637,
       "islands": 1,
       "pub_fanout": 0
     },
@@ -286,9 +286,9 @@
     },
     {
       "crate": "crates/core/contracts/permission-contracts",
-      "lines": 1322,
-      "islands": 7,
-      "pub_fanout": 7
+      "lines": 1400,
+      "islands": 8,
+      "pub_fanout": 8
     },
     {
       "crate": "crates/core/contracts/plugin-management-contracts",
@@ -375,6 +375,12 @@
       "pub_fanout": 0
     },
     {
+      "crate": "crates/core/plugins/agent-permissions-and-security/aeba",
+      "lines": 956,
+      "islands": 1,
+      "pub_fanout": 2
+    },
+    {
       "crate": "crates/core/plugins/agent-permissions-and-security/authorization-and-approval",
       "lines": 4189,
       "islands": 1,
@@ -382,7 +388,7 @@
     },
     {
       "crate": "crates/core/plugins/agent-permissions-and-security/permission",
-      "lines": 9975,
+      "lines": 10250,
       "islands": 3,
       "pub_fanout": 3
     },

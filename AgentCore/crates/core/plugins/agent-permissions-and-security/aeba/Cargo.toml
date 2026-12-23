@@ -1,0 +1,24 @@
+[package]
+name = "codeagent-plugin-aeba"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Opt-in evidence-based personal approvals for built-in file tools"
+
+[package.metadata.codeagent]
+domain = "agent-permissions-and-security"
+plugin_id = "aeba"
+logical_plugins = ["aeba"]
+source_components = ["aeba"]
+
+[dependencies]
+cordis-plugin-sdk.workspace = true
+core-contracts.workspace = true
+core-plugin-catalog = { path = "../../../contracts/core-plugin-catalog" }
+permission-contracts = { path = "../../../contracts/permission-contracts" }
+rusqlite = { version = "0.32", features = ["bundled"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"

@@ -50,4 +50,15 @@ impl PermissionPolicy for CallablePolicy {
                 .map_err(|_| permission_extension_error(&self.descriptor.policy_id))?
         })
     }
+    fn evaluate_match<'a>(
+        &'a self,
+        eval: &'a Evaluation,
+    ) -> PermissionFuture<'a, Option<VoteWithReason>> {
+        Box::pin(async move {
+            self.service
+                .call_async(|s, _| async move { s.0.evaluate_match(eval).await })
+                .await
+                .map_err(|_| permission_extension_error(&self.descriptor.policy_id))?
+        })
+    }
 }

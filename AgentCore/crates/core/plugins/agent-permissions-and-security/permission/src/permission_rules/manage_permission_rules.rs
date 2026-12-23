@@ -69,7 +69,11 @@ impl CompiledRuleSet {
 
     /// 只用这一个作用域的规则判断一次请求。
     pub fn evaluate<'a>(&'a self, eval: &'a Evaluation) -> PermissionFuture<'a, VoteWithReason> {
-        Box::pin(async move { evaluate_permission_rules(std::slice::from_ref(&self), eval).await })
+        Box::pin(async move {
+            Ok(evaluate_permission_rules(std::slice::from_ref(&self), eval)
+                .await?
+                .unwrap_or_else(VoteWithReason::no_rule_matched))
+        })
     }
     // 判断一条规则是否匹配本次调用。
     async fn matches(
@@ -128,17 +132,16 @@ fn is_wildcard_allow(rule: &CompiledRule) -> bool {
         .and_then(serde_json::Value::as_str)
         .is_some_and(|pattern| pattern.trim().trim_end_matches(':').trim() == "*")
 }
-fn vote(vote: DecisionVote, reason: String) -> VoteWithReason {
-    VoteWithReason { vote, reason }
+fn vote(vote: DecisionVote, reason: String) -> Option<VoteWithReason> {
+    Some(VoteWithReason { vote, reason })
 }
 
-/// 按设计稿的顺序判断多层规则，得到结果 A：
-/// 内置拒绝 → 用户拒绝 → 内置询问（可被覆盖）→ 用户询问 → 用户允许 → 都未命中时为询问。
-/// 层与层之间合并使用，不按层覆盖。
+/// 先全局处理拒绝和内置询问，再按层及存储顺序取第一条显式询问或允许。
+/// 未命中保留为 None，由调用方决定如何回退。
 pub(super) async fn evaluate_permission_rules(
     layers: &[&CompiledRuleSet],
     eval: &Evaluation,
-) -> Result<VoteWithReason, PermissionError> {
+) -> Result<Option<VoteWithReason>, PermissionError> {
     let bypass = eval.session.binding.mode_id == BYPASS_PERMISSIONS_MODE_ID;
     let mut content_allow = false;
     let mut builtin_ask: Option<String> = None;
@@ -200,7 +203,7 @@ pub(super) async fn evaluate_permission_rules(
             }
         }
     }
-    Ok(vote(DecisionVote::Ask, "no rule matched".into()))
+    Ok(None)
 }
 
 /// 会话级规则的作用域：只按会话 ID 区分，与调用主体和工作区无关。

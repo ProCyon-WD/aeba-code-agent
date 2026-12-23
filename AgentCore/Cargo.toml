@@ -63,6 +63,7 @@ members = [
     "crates/core/contracts/context-management-contracts",
     "crates/core/plugins/task-jobs",
     "crates/core/plugins/tools-and-extensions/tool-deferred-discovery",
+    "crates/core/plugins/agent-permissions-and-security/aeba",
     "crates/core/plugins/agent-permissions-and-security/authorization-and-approval",
     "crates/core/plugins/agent-permissions-and-security/security-checks",
     "crates/core/plugins/agent-permissions-and-security/sandbox-orchestration",

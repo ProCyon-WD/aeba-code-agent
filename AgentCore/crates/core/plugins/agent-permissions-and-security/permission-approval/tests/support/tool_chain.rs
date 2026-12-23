@@ -26,9 +26,9 @@ use codeagent_plugin_permission_approval::contracts::services::permission_approv
 use codeagent_plugin_permission_approval::{ApprovalConfig, PermissionApprovalPlugin};
 use codeagent_plugin_tool_fs::{
     EditConfig, EditPlugin, KiaFileDecision, KiaFileInterceptor, KiaFileVerdict, KiaFilesFuture,
-    KiaFilesRequest, ReadUtf8Config, ReadUtf8Options, ReadUtf8Plugin, WriteConfig, WriteOptions,
-    WritePlugin, edit_before, edit_rewriter, read_utf8_before, read_utf8_rewriter, write_before,
-    write_rewriter,
+    KiaFilesRequest, ReadUtf8Config, ReadUtf8Options, ReadUtf8Plugin, ToolFsConfig, ToolFsPlugin,
+    WriteConfig, WriteOptions, WritePlugin, edit_before, edit_rewriter, read_utf8_before,
+    read_utf8_rewriter, write_before, write_rewriter,
 };
 use codeagent_plugin_tool_runtime::{
     ToolBeforePolicyConfig, ToolBeforePolicyPlugin, ToolInputRewriterConfig,
@@ -459,7 +459,7 @@ pub enum Verdict {
     Denied { reason: String },
 }
 
-/// 装配好的整条链路。调用方是会话 `s` 的 `alice`，工作区是 `w`，工作目录是一个临时目录。
+/// 装配好的整条链路。默认调用方是会话 `s` 的 `alice`，工作区是 `w`，工作目录是一个临时目录。
 pub struct Chain {
     pub runtime: Runtime,
     pub root: Context,
@@ -467,6 +467,7 @@ pub struct Chain {
     pub authority: Arc<ToolAuthority>,
     pub workspace: PathBuf,
     pub settings_root: PathBuf,
+    aeba: bool,
     // 宿主拥有本机子进程资源，必须活到所有测试调用结束。
     _native: Option<LocalSubprocessHost>,
     _environment: cordis_plugin_sdk::FiberHandle,
@@ -509,6 +510,29 @@ impl Chain {
         tools: &[&str],
         launch: core_runtime_services::LaunchMode,
     ) -> Self {
+        Self::mount_configured(permission, tools, launch, None).await
+    }
+
+    /// 按宿主方式挂载同一套文件工具，使 Read、Edit 和 Write 共享会话文件版本。
+    pub async fn mount_aeba_files(
+        permission: PermissionConfig,
+        data_dir: &std::path::Path,
+    ) -> Self {
+        Self::mount_configured(
+            permission,
+            &[],
+            core_runtime_services::LaunchMode::Interactive,
+            Some(data_dir),
+        )
+        .await
+    }
+
+    async fn mount_configured(
+        permission: PermissionConfig,
+        tools: &[&str],
+        launch: core_runtime_services::LaunchMode,
+        aeba_dir: Option<&std::path::Path>,
+    ) -> Self {
         let workspace = tempfile::tempdir().unwrap();
         let settings = tempfile::tempdir().unwrap();
         let directory = workspace.path().to_path_buf();
@@ -543,7 +567,7 @@ impl Chain {
         let file_tools = ["read", "write", "edit"]
             .iter()
             .any(|tool| tools.contains(tool));
-        if file_tools {
+        if file_tools || aeba_dir.is_some() {
             root.spawn(
                 PreparedPlugin::prepare(FileSystemPlugin, FileSystemConfig::new(&directory))
                     .unwrap(),
@@ -553,6 +577,29 @@ impl Chain {
         }
         let kia: Arc<dyn KiaFileInterceptor> = Arc::new(PassKia);
         let write = WriteOptions::new(directory.clone());
+        if aeba_dir.is_some() {
+            let builtin = |source: &str| {
+                ToolRegistrationOptions::new(
+                    ToolRegistrationOwner::new(),
+                    ToolSourceId::new(source).unwrap(),
+                )
+            };
+            root.plugin(
+                ToolFsPlugin,
+                ToolFsConfig {
+                    scope: scope.clone(),
+                    read: builtin("codeagent/tool/read"),
+                    write: builtin("codeagent/tool/write"),
+                    edit: builtin("codeagent/tool/edit"),
+                    read_options: ReadUtf8Options::new(directory.clone()),
+                    write_options: write.clone(),
+                    edit_options: write.clone(),
+                    kia: kia.clone(),
+                },
+            )
+            .await
+            .unwrap();
+        }
         if tools.contains(&"read") {
             mount_read(&root, scope.clone(), &directory, kia.clone()).await;
         }
@@ -583,6 +630,14 @@ impl Chain {
             .await
             .unwrap();
 
+        if let Some(dir) = aeba_dir {
+            root.spawn(
+                PreparedPlugin::prepare(codeagent_plugin_aeba::AebaPlugin, dir.join("aeba"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        }
         let permission = PermissionConfig {
             tool_scope: Some(scope),
             default_working_directory: Some(directory.clone()),
@@ -603,6 +658,7 @@ impl Chain {
             authority,
             workspace: directory,
             settings_root,
+            aeba: aeba_dir.is_some(),
             _native: native,
             _environment: environment,
             _workspace: workspace,
@@ -611,13 +667,11 @@ impl Chain {
     }
 
     fn call_context(&self) -> ToolCallContext {
+        let agent = AgentId::from("agent".to_owned());
+        let session = SessionId::from("s".to_owned());
         let caller = self
             .authority
-            .caller(
-                AgentId::from("agent".to_owned()),
-                SessionId::from("s".to_owned()),
-                Vec::new(),
-            )
+            .caller(agent.clone(), session.clone(), Vec::new())
             .unwrap();
         let access =
             ToolAccessPolicy::new(caller, self.authority.root_scope(), None, BTreeSet::new())
@@ -626,10 +680,24 @@ impl Chain {
             "request".into(),
             "trace".into(),
             Instant::now() + Duration::from_secs(60),
-            "alice".into(),
+            if self.aeba { "agent_runtime" } else { "alice" }.into(),
         );
-        request.session_id = Some(SessionId::from("s".to_owned()));
-        request.workspace_id = Some("w".into());
+        if self.aeba {
+            request.identity = Some(core_contracts::AgentIdentity {
+                agent_id: agent.clone(),
+                main_agent_id: agent,
+                session_id: session.clone(),
+                main_session_id: session.clone(),
+                ..Default::default()
+            });
+        }
+        request.session_id = Some(session);
+        // 文件套件只在会话绑定了绝对工作区时保留 Read 的观察记录。
+        request.workspace_id = Some(if self.aeba {
+            self.workspace.to_str().unwrap().into()
+        } else {
+            "w".into()
+        });
         ToolCallContext::new(request, access).unwrap()
     }
 

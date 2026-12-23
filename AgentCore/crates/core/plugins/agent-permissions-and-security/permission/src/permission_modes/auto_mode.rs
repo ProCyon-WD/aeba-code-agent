@@ -122,6 +122,9 @@ impl PermissionMode for AutoMode {
         false
     }
 
+    fn supports_rule_fallback(&self) -> bool {
+        true
+    }
     fn evaluate_permission_mode<'a>(
         &'a self,
         eval: &'a Evaluation,

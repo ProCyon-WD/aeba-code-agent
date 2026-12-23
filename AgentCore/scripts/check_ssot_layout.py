@@ -13,8 +13,8 @@ STORAGE_DESIGN_ADDITIONS={"storage"}
 TOOL_DESIGN_ADDITIONS={"tool_fs","tool_fs_search","tool_shell","tool_ask_user","tool_task","tool_notebook","tool_lsp"}
 # Each CLI command group adds its own L2 crate.
 CLI_DESIGN_ADDITIONS={"cli_serve_commands","cli_plugin_commands","cli_headless_commands","cli_tui_commands","cli_system_commands","cli_mcp_commands","cli_agent_commands","cli_skill_commands","cli_command_commands","cli_session_commands","cli_model_commands","cli_update_commands"}
-# The permission and approval plugin design adds these two L2 crates.
-PERMISSION_DESIGN_ADDITIONS={"permission","permission_approval"}
+# Permission evaluation, approval, and the optional AEBA approval policy.
+PERMISSION_DESIGN_ADDITIONS={"permission","permission_approval","aeba"}
 # Session orchestration and its coordination service are distinct root plugins.
 SESSION_CONTROLLER_DESIGN_ADDITIONS={"session_controller","session_state"}
 # The agent-extension design adds the skill, command and slash-command L2 crates.

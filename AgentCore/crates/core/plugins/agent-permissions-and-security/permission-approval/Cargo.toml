@@ -84,6 +84,9 @@ features = ["rt", "sync", "time", "macros"]
 
 [dev-dependencies]
 
+[dev-dependencies.codeagent-plugin-aeba]
+path = "../aeba"
+
 [dev-dependencies.codeagent-plugin-environment-management]
 path = "../../infrastructure/environment-management"
 
