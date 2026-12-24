@@ -1,12 +1,16 @@
 //! Offline administrative CLI. Pass the same data directory as the Core.
-use std::{env, path::PathBuf, process::ExitCode};
+use std::{env, io, path::PathBuf, process::ExitCode};
 
 const USAGE: &str = "codeagent-aeba --data-dir <Core 绝对数据目录> [status|on|off|auto-learn on|off|learn|review|list|activate ID|revoke ID|stats]";
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let flag = args.next();
-    if flag.as_deref().is_some_and(|f| f == "--help" || f == "-h") {
+    if args.len() == 0
+        && flag
+            .as_deref()
+            .is_some_and(|f| f == "--help" || f == "-h" || f == "help")
+    {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
@@ -28,7 +32,10 @@ fn main() -> ExitCode {
         }
         Err(error) => {
             eprintln!("{error}");
-            ExitCode::FAILURE
+            match error.kind() {
+                io::ErrorKind::InvalidInput => ExitCode::from(2),
+                _ => ExitCode::FAILURE,
+            }
         }
     }
 }

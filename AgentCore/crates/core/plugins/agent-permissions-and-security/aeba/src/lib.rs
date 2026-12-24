@@ -11,6 +11,7 @@ use std::{io, path::Path};
 
 /// Administrative entry point for the local operator. Deliberately not exposed
 /// to the model, an HTTP route, a project settings file, or a workspace hook.
+/// InvalidInput indicates incorrect usage. Other errors mean the operation failed.
 pub fn manage(data_dir: &Path, command: &str) -> io::Result<String> {
     if !data_dir.is_absolute() || !data_dir.is_dir() {
         return Err(io::Error::new(
@@ -20,5 +21,10 @@ pub fn manage(data_dir: &Path, command: &str) -> io::Result<String> {
     }
     store::Store::open(&data_dir.join("aeba"))
         .and_then(|mut db| db.command(command))
-        .map_err(io::Error::other)
+        .map_err(|error| match error {
+            store::StoreError::Usage(message) => {
+                io::Error::new(io::ErrorKind::InvalidInput, message)
+            }
+            store::StoreError::Failure(_) => io::Error::other(error),
+        })
 }

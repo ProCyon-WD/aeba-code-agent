@@ -3,8 +3,11 @@ mod collector;
 mod factory;
 pub use factory::{Activation, Factory};
 
-use crate::{matcher, store::Store};
-use collector::{Evidence, Pending};
+use crate::{
+    matcher,
+    store::{Evidence, Store},
+};
+use collector::Pending;
 use cordis_plugin_sdk::{InjectSpec, Listener, ListenerOptions, Plugin, PluginRunContext};
 use permission_contracts::{
     BoxFuture, PermissionRuleFallback, PermissionRuleFallbackService, RuleFallbackDecision,
@@ -25,10 +28,17 @@ use tokio::sync::{mpsc, oneshot};
 pub struct AebaPlugin;
 struct Backend {
     jobs: mpsc::Sender<Job>,
-    // If a rejection could not be recorded, do not keep using stale grants.
-    // Only the current plugin generation is disabled. Original approval stays live.
     suspended: Arc<AtomicBool>,
 }
+
+// A missed rejection could leave a stale grant. Fall back to native approval
+// for this plugin instance and report only the first failure, without user data.
+fn suspend(flag: &AtomicBool, reason: &'static str) {
+    if !flag.swap(true, Ordering::AcqRel) {
+        tracing::warn!(target: "codeagent_approval", event = "aeba_suspended", reason, "aeba_suspended");
+    }
+}
+
 type Decision = Result<RuleFallbackDecision, RuleFallbackError>;
 
 enum Job {
@@ -76,17 +86,20 @@ fn check(
         return Err(RuleFallbackError);
     }
     let grant = if request.is_recheck {
-        db.peek(&key)
+        db.peek(&key).map_err(|_| RuleFallbackError)?
     } else {
-        db.lookup(&key)
-    }
-    .map_err(|_| RuleFallbackError)?;
-    if !request.is_recheck && !reply.is_closed() {
-        pending
-            .lock()
-            .map_err(|_| RuleFallbackError)?
-            .track(request, key);
-    }
+        // Bind the request before offering a vote. The synchronous event
+        // listeners must never wait on SQLite, including during a CLI revoke.
+        let epoch = db.epoch(&key).map_err(|_| RuleFallbackError)?;
+        let grant = db.lookup(&key).map_err(|_| RuleFallbackError)?;
+        if !reply.is_closed() {
+            pending
+                .lock()
+                .map_err(|_| RuleFallbackError)?
+                .track(request, key, epoch);
+        }
+        grant
+    };
     Ok(if grant.is_some() {
         RuleFallbackDecision::Allow
     } else {
@@ -113,11 +126,18 @@ impl Plugin for AebaPlugin {
     async fn apply(&self, ctx: PluginRunContext, dir: &PathBuf) -> io::Result<()> {
         let pending = Arc::new(Mutex::new(Pending::default()));
         let (tx, mut rx) = mpsc::channel(256);
+        let suspended = Arc::new(AtomicBool::new(false));
+        let on_capacity = suspended.clone();
         let asked = pending.clone();
         ctx.on(
             Listener::<PermissionRequestAsked>::observer_sync(move |_, event| {
-                if let Ok(mut state) = asked.lock() {
-                    state.asked(&event);
+                match asked.lock() {
+                    Ok(mut state) => {
+                        if state.asked(&event).is_err() {
+                            suspend(&on_capacity, "pending_capacity");
+                        }
+                    }
+                    Err(_) => suspend(&on_capacity, "pending_lock"),
                 }
                 Ok(())
             })
@@ -126,16 +146,17 @@ impl Plugin for AebaPlugin {
         .map_err(io::Error::other)?;
         let resolved = pending.clone();
         let replies = tx.clone();
-        let suspended = Arc::new(AtomicBool::new(false));
         let on_overload = suspended.clone();
         ctx.on(
             Listener::<PermissionRequestResolved>::observer_sync(move |_, event| {
-                if let Ok(mut state) = resolved.lock()
-                    && let Some(evidence) = state.resolved(&event)
-                {
+                let Ok(mut state) = resolved.lock() else {
+                    suspend(&on_overload, "pending_lock");
+                    return Ok(());
+                };
+                if let Some(evidence) = state.resolved(&event) {
                     let rejection = !evidence.approved;
                     if replies.try_send(Job::Reply(evidence)).is_err() && rejection {
-                        on_overload.store(true, Ordering::Release);
+                        suspend(&on_overload, "rejection_queue");
                     }
                 }
                 Ok(())
@@ -166,21 +187,14 @@ impl Plugin for AebaPlugin {
                     Job::Reply(evidence) => {
                         let recorded = dir.exists()
                             && Store::open(&dir)
-                                .and_then(|mut db| {
-                                    db.record(
-                                        &evidence.key,
-                                        &evidence.session,
-                                        &evidence.id,
-                                        evidence.approved,
-                                    )
-                                })
+                                .and_then(|mut db| db.record_reply(&evidence))
                                 .is_ok();
                         recorded || evidence.approved
                     }
                 })
                 .await;
                 if !matches!(processed, Ok(true)) {
-                    on_failure.store(true, Ordering::Release);
+                    suspend(&on_failure, "worker_failure");
                 }
             }
         })

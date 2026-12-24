@@ -164,6 +164,79 @@ async fn approval_is_evidence_until_activated_and_revocation_is_live() {
     assert!(ctx.get::<PermissionRuleFallbackService>().is_err());
 }
 
+#[test]
+fn queued_approvals_cannot_recreate_revoked_rules() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    for auto in [false, true] {
+        for active in [false, true] {
+            runtime.block_on(revoke_with_queued_approval(auto, active));
+        }
+    }
+}
+
+async fn revoke_with_queued_approval(auto: bool, active: bool) {
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path().canonicalize().unwrap();
+    let admin = |command| manage(&root, command).unwrap();
+    admin("on");
+    if auto {
+        admin("auto-learn on");
+    }
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let ctx = runtime.context();
+    let handle = ctx.plugin(AebaPlugin, root.join("aeba")).await.unwrap();
+    handle.ready().await.unwrap();
+    let mut edit = request(&root);
+    fs::write(&edit.target_path, "initial").unwrap();
+    let mut barrier = edit.clone();
+    barrier.is_recheck = true;
+    assert_eq!(check(&ctx, &edit).await, Vote::Abstain);
+    reply(&ctx, &edit, "initial", Some(PermissionReply::Once));
+    assert_eq!(check(&ctx, &barrier).await, Vote::Abstain);
+    if !auto {
+        admin("learn");
+    }
+    if active {
+        admin("activate 1");
+    }
+    edit.call_id = "queued".into();
+    let vote = check(&ctx, &edit).await;
+    assert_eq!(vote, if active { Vote::Allow } else { Vote::Abstain });
+
+    // Occupy the only blocking thread before the synchronous listener enqueues
+    // the reply. The CLI uses its own SQLite connection on this test thread.
+    let (ready, started) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let worker = tokio::task::spawn_blocking(move || {
+        ready.send(()).unwrap();
+        wait.recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+    });
+    started.await.unwrap();
+    reply(&ctx, &edit, "queued", Some(PermissionReply::Once));
+    admin("revoke 1");
+    release.send(()).unwrap();
+    worker.await.unwrap();
+    assert_eq!(check(&ctx, &barrier).await, Vote::Abstain);
+    assert!(admin("learn").contains("新增 0"));
+    assert!(admin("list").contains("暂无"));
+
+    edit.call_id = "fresh".into();
+    assert_eq!(check(&ctx, &edit).await, Vote::Abstain);
+    reply(&ctx, &edit, "fresh", Some(PermissionReply::Once));
+    assert_eq!(check(&ctx, &barrier).await, Vote::Abstain);
+    if !auto {
+        admin("learn");
+    }
+    let review = admin("review");
+    assert!(review.contains("2 candidate") && review.contains("approvals=1"));
+    handle.dispose().await.unwrap();
+}
+
 #[tokio::test]
 async fn only_matching_real_replies_create_candidates_and_create_is_not_overwrite() {
     let data = tempfile::tempdir().unwrap();

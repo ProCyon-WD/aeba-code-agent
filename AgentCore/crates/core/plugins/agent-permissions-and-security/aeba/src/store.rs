@@ -16,13 +16,26 @@ pub(crate) struct Store {
     db: Connection,
 }
 
+pub(crate) struct Evidence {
+    pub key: Key,
+    pub session: String,
+    pub id: String,
+    pub approved: bool,
+    pub epoch: i64,
+}
+
 // Neither SQLite diagnostics nor OS errors containing local paths should escape.
 #[derive(Debug)]
-pub(crate) struct StoreError(&'static str);
+pub(crate) enum StoreError {
+    Usage(&'static str),
+    Failure(&'static str),
+}
 
 impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.0)
+        match self {
+            Self::Usage(message) | Self::Failure(message) => f.write_str(message),
+        }
     }
 }
 
@@ -30,13 +43,13 @@ impl std::error::Error for StoreError {}
 
 impl From<io::Error> for StoreError {
     fn from(_: io::Error) -> Self {
-        Self("AEBA 存储目录或文件不可用")
+        Self::Failure("AEBA 存储目录或文件不可用")
     }
 }
 
 impl From<rusqlite::Error> for StoreError {
     fn from(_: rusqlite::Error) -> Self {
-        Self("AEBA 数据库操作失败")
+        Self::Failure("AEBA 数据库操作失败")
     }
 }
 
@@ -96,8 +109,13 @@ impl Store {
         match tx.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? {
             0 => tx.execute_batch(SCHEMA)?,
             1 => {}
-            _ => return Err(StoreError("不支持此 AEBA 数据库版本")),
+            _ => return Err(StoreError::Failure("不支持此 AEBA 数据库版本")),
         }
+        // Also install on existing v1 stores. No data or schema-version migration.
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS revoked_by_target
+             ON rules(subject,workspace,operation,path,id) WHERE state='revoked';",
+        )?;
         tx.commit()?;
         Ok(Self { db })
     }
@@ -130,13 +148,15 @@ impl Store {
             .optional()?)
     }
 
-    pub fn record(
-        &mut self,
-        key: &Key,
-        session: &str,
-        request_id: &str,
-        approved: bool,
-    ) -> Result<()> {
+    pub fn epoch(&self, key: &Key) -> Result<i64> {
+        revocation_epoch(&self.db, key)
+    }
+
+    pub fn record_reply(&mut self, evidence: &Evidence) -> Result<()> {
+        let key = &evidence.key;
+        let session = &evidence.session;
+        let request_id = &evidence.id;
+        let approved = evidence.approved;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -145,7 +165,12 @@ impl Store {
             return Ok(());
         }
         if session.is_empty() || request_id.is_empty() {
-            return Err(StoreError("缺少审批标识"));
+            return Err(StoreError::Failure("缺少审批标识"));
+        }
+        // Another process can revoke while a reply waits in the worker queue.
+        // Compare under the same write lock as insertion. Never drop a rejection.
+        if approved && evidence.epoch != revocation_epoch(&tx, key)? {
+            return Ok(());
         }
         // Evidence for an existing candidate or active grant is already covered.
         // Never leave it queued to recreate the rule after a manual revocation.
@@ -216,7 +241,7 @@ impl Store {
                     .db
                     .transaction_with_behavior(TransactionBehavior::Immediate)?;
                 if !switches(&tx)?.0 {
-                    return Ok("AEBA 已关闭，请先执行 on。".into());
+                    return Err(StoreError::Failure("AEBA 已关闭，请先执行 on。"));
                 }
                 let count = learn(&tx, None)?;
                 tx.commit()?;
@@ -226,7 +251,7 @@ impl Store {
             ["stats"] => self.stats(),
             ["activate" | "revoke", id] => {
                 let Ok(id @ 1..) = id.parse::<i64>() else {
-                    return Ok("请输入正整数规则 ID。".into());
+                    return Err(StoreError::Usage("请输入正整数规则 ID。"));
                 };
                 if words[0] == "activate" {
                     let changed = self.db.execute(
@@ -237,23 +262,41 @@ impl Store {
                     if changed == 1 {
                         Ok(format!("已激活规则 {id}。"))
                     } else {
-                        Ok("未激活。请确认 AEBA 已开启且 ID 为待审核候选。".into())
+                        Err(StoreError::Failure(
+                            "未激活。请确认 AEBA 已开启且 ID 为待审核候选。",
+                        ))
                     }
                 } else {
-                    let changed = self.db.execute(
-                        "UPDATE rules SET state='revoked',revoked_at=unixepoch()
-                         WHERE id=?1 AND state!='revoked'",
-                        [id],
-                    )?;
-                    if changed == 1 {
-                        Ok(format!("已撤销规则 {id}。"))
-                    } else {
-                        Ok("规则不存在或已撤销。".into())
-                    }
+                    self.revoke(id)
                 }
             }
-            _ => Ok(HELP.into()),
+            ["help" | "-h" | "--help"] => Ok(HELP.into()),
+            _ => Err(StoreError::Usage(HELP)),
         }
+    }
+
+    fn revoke(&mut self, id: i64) -> Result<String> {
+        // Retrying a completed revocation must not advance the revocation boundary.
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "UPDATE rules SET state='revoked',revoked_at=unixepoch()
+             WHERE id=?1 AND state!='revoked'",
+            [id],
+        )?;
+        if changed == 0 {
+            let revoked: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM rules WHERE id=?1 AND state='revoked')",
+                [id],
+                |row| row.get(0),
+            )?;
+            if !revoked {
+                return Err(StoreError::Failure("规则不存在。"));
+            }
+        }
+        tx.commit()?;
+        Ok(format!("已撤销规则 {id}。"))
     }
 
     fn list(&self, candidates_only: bool) -> Result<String> {
@@ -302,6 +345,17 @@ impl Store {
     }
 }
 
+// Rule IDs are AUTOINCREMENT and revoked rows are never reactivated or deleted.
+// The latest revoked ID is a durable, per-target generation, even across processes.
+fn revocation_epoch(db: &Connection, key: &Key) -> Result<i64> {
+    Ok(db.query_row(
+        "SELECT coalesce(max(id),0) FROM rules WHERE state='revoked'
+         AND (subject,workspace,operation,path)=(?1,?2,?3,?4)",
+        params![key.subject, key.workspace, key.operation, key.path],
+        |row| row.get(0),
+    )?)
+}
+
 fn on_off(value: bool) -> &'static str {
     if value { "on" } else { "off" }
 }
@@ -348,7 +402,7 @@ fn prepare_private_storage(dir: &Path, file: &Path) -> Result<()> {
     }
     builder.recursive(true).create(dir)?;
     let directory = fs::symlink_metadata(dir)?;
-    let unsafe_store = StoreError("AEBA 存储位置或权限不安全");
+    let unsafe_store = StoreError::Failure("AEBA 存储位置或权限不安全");
     if !directory.is_dir() {
         return Err(unsafe_store);
     }
