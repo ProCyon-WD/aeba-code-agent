@@ -152,6 +152,51 @@ async fn sdv_permission_asked_event() {
     owner.dispose().await.unwrap();
 }
 
+#[tokio::test]
+async fn sdk_reject_keeps_the_first_reply_source_across_idempotent_retries() {
+    let rt = support::permission_evaluate::runtime();
+    let root = rt.context();
+    let (log, sink) = log::<EventEnvelope<PermissionRequestResolvedProperties>>();
+    listen::<_, PermissionRequestResolved>(&root, "log-sdk-reject", sink).await;
+    let (owner, m) = mount(&root, ApprovalLimits::default()).await;
+
+    let reject = Some(ReplyChoice::Reject);
+    for (key, first, retry) in [("missing", None, reject), ("explicit", reject, None)] {
+        let id = m
+            .create_permission_ask(asked_request(key))
+            .await
+            .unwrap()
+            .request
+            .id;
+        for choice in [first, retry] {
+            let accepted = m
+                .reply_permission(ReplyPermission {
+                    request_id: id.clone(),
+                    reply: choice,
+                    message: Some("feedback".into()),
+                })
+                .await
+                .unwrap();
+            assert!(accepted);
+        }
+        let view = m.get_permission_ask(id.clone()).await.unwrap();
+        assert_eq!(view.state, AskState::Rejected);
+        assert_eq!(view.effective_reply, reject);
+        assert_eq!(view.requested_reply, first);
+        assert_eq!(view.reply_message.as_deref(), Some("feedback"));
+
+        let events = take(&log);
+        assert_eq!(events.len(), 1);
+        let resolved = &events[0].properties;
+        assert_eq!(resolved.request_id, id);
+        assert_eq!(resolved.outcome, PermissionRequestOutcome::Rejected);
+        assert_eq!(resolved.reply, first.map(|_| PermissionReply::Reject));
+        let body = serde_json::to_value(resolved).unwrap();
+        assert_eq!(body.get("reply").is_some(), first.is_some());
+    }
+    owner.dispose().await.unwrap();
+}
+
 /// SDV for permission-approval/request.resolved.
 /// # Brief
 /// A user reply emits one resolved event whose outcome and reply tell approval, rejection and

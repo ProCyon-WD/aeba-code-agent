@@ -16,7 +16,7 @@ use crate::contracts::services::permission_rules::{
 };
 use crate::permission_evaluate::EvaluatePermission;
 use crate::permission_evaluate::ExemptToolRegistry;
-use crate::permission_evaluate::handle_tool_execute_before::handle_tool_execute_before;
+use crate::permission_evaluate::handle_tool_execute_before::before_with_provenance;
 use crate::permission_evaluate::list_available_permission_modes::ListAvailablePermissionModesImpl;
 use crate::permission_evaluate::session_mode_switch::{SessionModeQuerier, SessionModeSwitcher};
 use crate::permission_evaluate::session_permission_adapters::{
@@ -111,7 +111,6 @@ impl Plugin for PermissionEvaluatePlugin {
             .optional::<ConfigSchemaRegistry>()
             .optional::<SettingsWriter>()
             .optional::<core_runtime_services::LaunchContextService>()
-            .optional::<permission_contracts::PermissionRuleFallbackService>()
             .optional::<SessionService>()
             .optional::<SessionMetaService>()
             .optional::<LlmRuntimeService>()
@@ -742,15 +741,21 @@ impl Plugin for PermissionEvaluatePlugin {
             .options(ListenerOptions::global().prepend()),
         )
         .map_err(std::io::Error::other)?;
+        let owner = ctx.cancellation();
         ctx.on::<ToolBeforeEvent>(
             Listener::around(move |_, request: ToolBeforeRequest, next| {
                 let engine = engine.clone();
+                let owner = owner.clone();
                 Box::pin(async move {
                     // 这个事件是公共的，其他插件也可能监听。先给出权限判断，再让后面的监听继续执行，
                     // 最后取其中更严格的结论，避免跳过别人的拒绝或询问。
-                    let own = handle_tool_execute_before(&engine, request.input())
+                    let (own, temporary) = before_with_provenance(&engine, request.input())
                         .await
                         .map_err(CallbackError::with_source)?;
+                    if temporary && matches!(own, tool_execution_contracts::PreToolDecision::Allow)
+                    {
+                        bind_recheck(&request, engine, owner)?;
+                    }
                     let downstream = next.run(request).await?;
                     Ok(
                         crate::permission_evaluate::handle_tool_execute_before::stricter(
@@ -762,9 +767,39 @@ impl Plugin for PermissionEvaluatePlugin {
             .options(ListenerOptions::global()),
         )
         .map_err(std::io::Error::other)?;
-        // 工具事件里的会话 ID、调用主体、工具名和入参在 handle_tool_execute_before 里转换成权限判断请求。
+        // 工具事件里的会话 ID、调用主体、工具名和入参在 before_with_provenance 里转换成权限判断请求。
 
         // TODO(权限事件生命周期)：上游的超时和取消约定确认后，在判断过程中响应工具调用的取消。
         Ok(())
     }
+}
+
+fn bind_recheck(
+    request: &ToolBeforeRequest,
+    engine: Arc<EvaluatePermission>,
+    owner: cordis_plugin_sdk::GenerationCancellation,
+) -> Result<(), CallbackError> {
+    use crate::permission_evaluate::handle_tool_execute_before::pre_tool_decision;
+    use core_runtime_services::preflight::BeforeBinding;
+    use tool_execution_contracts::{ToolBeforeEvaluator, ToolRuntimeError};
+
+    // Standalone policy queries have no prepared invocation to dispatch.
+    let Some(binding) = request.binding::<BeforeBinding<ToolBeforeEvaluator>>() else {
+        return Ok(());
+    };
+    binding
+        .require_recheck(Arc::new(move |input| {
+            let engine = engine.clone();
+            let owner = owner.clone();
+            Box::pin(async move {
+                tokio::select! {
+                    biased;
+                    _ = owner.cancelled() => Err(ToolRuntimeError::Unavailable),
+                    current = engine.evaluate_tool(&input, true) => current
+                        .map(|summary| pre_tool_decision(&summary.decision))
+                        .map_err(|_| ToolRuntimeError::Unavailable),
+                }
+            })
+        }))
+        .map_err(|_| CallbackError::new("duplicate permission recheck"))
 }

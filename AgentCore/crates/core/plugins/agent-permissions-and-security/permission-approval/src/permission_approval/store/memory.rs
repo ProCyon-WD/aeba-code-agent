@@ -101,7 +101,7 @@ fn terminal(
         .transfer
         .take()
         .is_some_and(|bridge| !bridge.settle_approval(state == AskState::Approved));
-    let lost_reply = transferred && entry.record.view.requested_reply.is_some();
+    let lost_reply = transferred && matches!(state, AskState::Approved | AskState::Rejected);
     let state = if transferred {
         // The next process now owns the pending request. Never publish an
         // approval or leave a queued Always effect behind on the old process.
@@ -282,6 +282,13 @@ fn user(command: &AskCommand) -> Option<(String, UserAction)> {
         AskCommand::Reply(r, _) => Some((
             r.command_id.clone(),
             UserAction::Reply(r.choice, r.message.clone()),
+        )),
+        AskCommand::DefaultReject {
+            command_id,
+            message,
+        } => Some((
+            command_id.clone(),
+            UserAction::Reply(ReplyChoice::Reject, message.clone()),
         )),
         AskCommand::Cancel(c) => Some((c.command_id.clone(), UserAction::Cancel)),
         AskCommand::Expire => None,
@@ -577,6 +584,9 @@ impl MemoryApprovalStore {
             }
             entry.record.view.requested_reply = Some(reply.choice);
             entry.record.view.reply_message = reply.message.clone();
+        } else if let AskCommand::DefaultReject { message, .. } = &command {
+            entry.record.view.effective_reply = Some(ReplyChoice::Reject);
+            entry.record.view.reply_message = message.clone();
         }
         terminal(entry, data, events, state, &self.limits, now, wall)?;
         let accepted = Accepted {

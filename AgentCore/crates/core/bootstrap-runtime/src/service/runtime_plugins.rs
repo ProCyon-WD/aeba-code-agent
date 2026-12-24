@@ -528,7 +528,7 @@ pub(super) async fn mount_permissions(
         return Ok(());
     }
 
-    // 权限插件把 AEBA 的回退服务声明为可选依赖。须先发布服务，避免权限插件在启动时重启。
+    // 权限插件按调用解析回退服务，AEBA 的挂载和卸载不改变原生权限插件的生命周期。
     // 策略数据只使用宿主数据目录下的固定路径，不从工作区或会话目录读取。
     let slot = codeagent_plugin_aeba::PLUGIN_ID;
     if let Some(mount) = super::host_assembly::take_serving_replacement(&runtime.context(), slot)? {

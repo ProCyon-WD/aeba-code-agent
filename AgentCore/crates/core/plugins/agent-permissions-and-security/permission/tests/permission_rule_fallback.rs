@@ -79,15 +79,10 @@ fn directory() -> PathBuf {
     std::env::current_dir().unwrap().join("fallback-workspace")
 }
 
-async fn mount(root: &Context, response: Option<Response>, mode: &str) -> Arc<Probe> {
-    let probe = Arc::new(Probe {
-        response: response.unwrap_or(Response::Allow),
-        seen: Mutex::default(),
-        classifications: AtomicUsize::default(),
-    });
-    if response.is_some() {
-        let service = PermissionRuleFallbackService::new(probe.clone());
-        root.spawn(
+async fn mount_provider(root: &Context, probe: Arc<Probe>) -> cordis_plugin_sdk::FiberHandle {
+    let service = PermissionRuleFallbackService::new(probe);
+    let provider = root
+        .spawn(
             PreparedPlugin::prepare(
                 FunctionPlugin::new(
                     "test-rule-fallback",
@@ -106,6 +101,18 @@ async fn mount(root: &Context, response: Option<Response>, mode: &str) -> Arc<Pr
         )
         .await
         .unwrap();
+    provider.ready().await.unwrap();
+    provider
+}
+
+async fn mount(root: &Context, response: Option<Response>, mode: &str) -> Arc<Probe> {
+    let probe = Arc::new(Probe {
+        response: response.unwrap_or(Response::Allow),
+        seen: Mutex::default(),
+        classifications: AtomicUsize::default(),
+    });
+    if response.is_some() {
+        mount_provider(root, probe.clone()).await;
     }
     support_runtime::mount_permission_with(
         root,
@@ -121,6 +128,14 @@ async fn mount(root: &Context, response: Option<Response>, mode: &str) -> Arc<Pr
 }
 
 fn input(path: Option<&str>, actor: impl FnOnce(&mut CallContext)) -> Arc<ToolPolicyInput> {
+    tool_input("Write", path, actor)
+}
+
+fn tool_input(
+    tool: &str,
+    path: Option<&str>,
+    actor: impl FnOnce(&mut CallContext),
+) -> Arc<ToolPolicyInput> {
     let authority = ToolAuthority::new();
     let session = SessionId::from("s".to_owned());
     let agent = AgentId::from("s".to_owned());
@@ -143,7 +158,7 @@ fn input(path: Option<&str>, actor: impl FnOnce(&mut CallContext)) -> Arc<ToolPo
     origin.session_id = Some(session);
     origin.run_id = Some("run".into());
     actor(&mut origin);
-    let name = ToolName::new("Write").unwrap();
+    let name = ToolName::new(tool).unwrap();
     let reg = ToolRegistration::new(authority.root_scope(), name.clone(), 0);
     let registration =
         ToolInvocationRegistration::new(reg.reference(), ToolSourceId::new("registered").unwrap())
@@ -407,4 +422,115 @@ async fn a_deny_added_while_waiting_for_approval_overrides_the_earlier_fallback_
     assert!(matches!(result, AskResolution::Rejected { .. }));
     assert_eq!(probe.seen.lock().unwrap().len(), 1);
     assert_eq!(probe.classifications.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn fallback_unload_and_reload_preserve_live_session_and_run_rules() {
+    use codeagent_plugin_permission::permission_rules::run_rule_scope;
+    use context_management_contracts::EventEnvelope;
+    use context_management_contracts::session::service::SessionClosedEvent;
+    use context_management_contracts::session::session::{
+        SessionCloseReason, SessionClosedPayload,
+    };
+
+    let runtime = support_runtime::runtime();
+    let root = runtime.context();
+    let probe = Arc::new(Probe {
+        response: Response::Allow,
+        seen: Mutex::default(),
+        classifications: AtomicUsize::default(),
+    });
+    let provider = mount_provider(&root, probe.clone()).await;
+    let permission = support_runtime::mount_permission_with(
+        &root,
+        PermissionConfig {
+            default_working_directory: Some(directory()),
+            ..Default::default()
+        },
+    )
+    .await;
+    permission.ready().await.unwrap();
+    support_runtime::open(&root, "default").await;
+    session_rule(&root, "Edit", DecisionVote::Deny).await;
+    let spec = RuleSpec {
+        id: "Command/Write".into(),
+        matcher_id: "tool_name_equals".into(),
+        behavior: DecisionVote::Deny,
+        parameters: json!({"name": "Write"}),
+        source: PermissionRuleSource::Command,
+    };
+    root.get::<RuleManagementService>()
+        .unwrap()
+        .call_async(move |s, _| async move {
+            s.update_permission_rules(run_rule_scope("s", "run"), 0, vec![RuleChange::Add(spec)])
+                .await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let scopes = || async {
+        let mut counts = Vec::new();
+        for scope in [session_rule_scope("s"), run_rule_scope("s", "run")] {
+            let view = root
+                .get::<RuleManagementService>()
+                .unwrap()
+                .call_async(move |s, _| async move { s.get_permission_rules(scope).await })
+                .await
+                .unwrap()
+                .unwrap();
+            counts.push((view.revision, view.rules.len()));
+        }
+        counts
+    };
+    let generation = permission.state().generation_id;
+    let check_native = || async {
+        assert_eq!(permission.settle().await.unwrap().generation_id, generation);
+        assert_eq!(scopes().await, [(1, 1), (1, 1)]);
+        for tool in ["Write", "Edit"] {
+            let call = tool_input(tool, Some("lib.rs"), |_| {});
+            assert!(matches!(
+                before(&root, call, PreToolDecision::Allow).await,
+                PreToolDecision::Deny { .. }
+            ));
+        }
+    };
+    // Only the separate run's unmatched Write can use the hot-pluggable provider.
+    let outside_run = || async {
+        let call = input(Some("lib.rs"), |ctx| ctx.run_id = Some("other".into()));
+        before(&root, call, PreToolDecision::Allow).await
+    };
+    check_native().await;
+    assert_eq!(outside_run().await, PreToolDecision::Allow);
+    provider.dispose().await.unwrap();
+    assert!(root.get::<PermissionRuleFallbackService>().is_err());
+    check_native().await;
+    assert!(matches!(outside_run().await, PreToolDecision::Ask { .. }));
+    let replacement = mount_provider(&root, probe).await;
+    check_native().await;
+    assert_eq!(outside_run().await, PreToolDecision::Allow);
+
+    // Session teardown, unlike unloading a fallback, clears both native scopes.
+    root.emit::<SessionClosedEvent>(
+        EventEnvelope::new(
+            "00000000-0000-7000-8000-000000000000",
+            "test",
+            "1970-01-01T00:00:00.000Z",
+            SessionClosedPayload {
+                cwd: None,
+                reason: SessionCloseReason::UserRequest,
+                parent_session_id: None,
+                parent_type: None,
+            },
+        )
+        .with_session_id("s"),
+    )
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while scopes().await != [(0, 0), (0, 0)] {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    replacement.dispose().await.unwrap();
 }

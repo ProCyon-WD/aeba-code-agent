@@ -380,7 +380,6 @@
         "LaunchContextService",
         "LlmRuntimeService",
         "ModelSelector",
-        "PermissionRuleFallbackService",
         "PublicEventMappingService",
         "SessionMetaService",
         "SessionService",

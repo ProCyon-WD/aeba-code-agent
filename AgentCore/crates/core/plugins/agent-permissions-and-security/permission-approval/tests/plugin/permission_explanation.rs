@@ -363,7 +363,8 @@ async fn sdv_explainer_restart_does_not_resolve_approval() {
         .unwrap()
         .request
         .id;
-    assert_eq!(explain(&root, &id).await, generated());
+    // The previous generation can still be Active while model selection is being attached.
+    assert_eq!(wait_for_state(&root, &id, generated()).await, generated());
 
     // 撤回发布模型服务的插件：解释组件随之重建，审批组件不依赖模型，不受影响。
     model.dispose().await.unwrap();

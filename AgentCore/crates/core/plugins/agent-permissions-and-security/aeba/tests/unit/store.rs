@@ -308,3 +308,44 @@ fn unix_storage_rejects_links_and_insecure_permissions() -> Result<()> {
     assert!(Store::open(&dir).is_err());
     Ok(())
 }
+
+#[test]
+fn matching_and_rechecking_do_not_scan_old_revocations() -> Result<()> {
+    use rusqlite::StatementStatus;
+    let root = tempdir()?;
+    let mut store = Store::open(&root.path().join("aeba"))?;
+    store.command("on")?;
+    let target = key();
+    store.db.execute(
+        "WITH RECURSIVE series(n) AS (
+            SELECT 1 UNION ALL SELECT n + 1 FROM series WHERE n < 10000
+        ) INSERT INTO rules(subject,workspace,operation,path,approvals,state)
+          SELECT ?1,?2,?3,?4,1,'revoked' FROM series",
+        params![
+            target.subject,
+            target.workspace,
+            target.operation,
+            target.path
+        ],
+    )?;
+    store.db.execute_batch("ANALYZE")?;
+    for sql in [Store::LOOKUP, Store::PEEK] {
+        let mut stmt = store.db.prepare(sql)?;
+        assert!(!stmt.exists(params![
+            target.subject,
+            target.workspace,
+            target.operation,
+            target.path
+        ])?);
+        assert_eq!(stmt.get_status(StatementStatus::FullscanStep), 0, "{sql}");
+    }
+    store.record(&target, "s", "new", true)?;
+    store.command("learn")?;
+    assert_eq!(store.lookup(&target)?, None);
+    assert_eq!(store.peek(&target)?, None);
+    store.command("activate 10001")?;
+    assert_eq!(store.lookup(&target)?, Some(10001));
+    assert_eq!(store.peek(&target)?, Some(10001));
+    assert!(store.command("list")?.contains("hits=1"));
+    Ok(())
+}

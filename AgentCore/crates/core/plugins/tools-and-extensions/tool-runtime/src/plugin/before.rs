@@ -1,7 +1,9 @@
 //! Public before-policy listener registered in a business plugin generation.
-use crate::runtime::before::Assessment;
+use crate::runtime::before::bound_assessment;
 use cordis_plugin_sdk::*;
-use std::{convert::Infallible, sync::Arc};
+use std::convert::Infallible;
+#[cfg(test)]
+use std::sync::Arc;
 use tool_execution_contracts::ToolBeforeEvent;
 use tool_execution_contracts::*;
 use tool_execution_contracts::{ScopeKey, ToolBeforeEvaluator};
@@ -72,8 +74,7 @@ async fn install(
         move |_, request, next| {
             let (id, evaluator, owner) = (id.clone(), evaluator.clone(), owner.clone());
             Box::pin(async move {
-                let assessment = request
-                    .binding::<Arc<Assessment>>()
+                let assessment = bound_assessment(&request)
                     .ok_or_else(|| CallbackError::new("missing invocation assessment"))?;
                 let own = assessment
                     .evaluate(&request, &id, &evaluator, &owner)

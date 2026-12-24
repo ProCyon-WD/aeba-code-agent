@@ -1,5 +1,5 @@
-//! Join a trusted preflight to the actual user request, then to its terminal
-//! reply. Never retain tool contents, tool output, or the model's prompt.
+//! Join a trusted preflight to the actual user request and its terminal event.
+//! Only retain correlation data. Never enqueue the tool input or reply text.
 use crate::store::{Evidence, Key};
 use core_contracts::AgentIdentity;
 use permission_contracts::{
@@ -10,7 +10,7 @@ use permission_contracts::{
     },
 };
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::{HashMap, VecDeque, hash_map::Entry},
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -22,23 +22,47 @@ type Id = (String, String);
 #[derive(Debug)]
 pub(super) struct CapacityExceeded;
 
-// Session-scoped public events normally omit workspace (permission-contracts).
-// If supplied, it must agree with the trusted preflight on both events.
 struct Binding {
     key: Key,
-    epoch: i64,
+    // Native Ask or a cancelled fallback lookup can only produce negative evidence.
+    epoch: Option<i64>,
     workspace: Option<String>,
     agent: String,
     target: PathBuf,
     time: Instant,
 }
 
+impl Binding {
+    fn matches(&self, agent: &str, workspace: &Option<String>) -> bool {
+        self.agent == agent && (workspace.is_none() || self.workspace == *workspace)
+    }
+}
+
+pub(super) struct Asked {
+    id: Id,
+    agent: String,
+    workspace: Option<String>,
+    call: String,
+    operation: &'static str,
+    target: String,
+}
+
+pub(super) struct Terminal {
+    id: Id,
+    agent: String,
+    workspace: Option<String>,
+    approved: Option<bool>,
+}
+
 #[derive(Default)]
 pub(super) struct Pending {
     calls: HashMap<Id, Binding>,
     // Once asked, only the approval service knows when the request is final.
-    // Keep these bindings until a reply, expiry, cancellation or plugin shutdown.
     requests: HashMap<Id, Binding>,
+    // Publication of Asked can lag a concurrent reply. Never cache the full event.
+    early: HashMap<Id, (Instant, Terminal)>,
+    // A redelivered terminal must not occupy an early slot for a different call.
+    completed: VecDeque<Id>,
 }
 
 fn root_agent<'a>(session: &str, identity: Option<&'a AgentIdentity>) -> Option<&'a str> {
@@ -52,21 +76,79 @@ fn root_agent<'a>(session: &str, identity: Option<&'a AgentIdentity>) -> Option<
     .then(|| actor.agent_id.as_str())
 }
 
+impl Asked {
+    pub fn from_event(event: &EventEnvelope<PermissionRequestAskedProperties>) -> Option<Self> {
+        let p = &event.properties;
+        let session = event.session_id.as_ref()?;
+        let agent = root_agent(session, p.identity.as_ref())?;
+        let operation = match (
+            p.tool.as_str(),
+            p.input.get("overwrite").map(|v| v.as_bool()),
+        ) {
+            ("Edit", None) => "edit",
+            ("Write", None | Some(Some(false))) => "create",
+            ("Write", Some(Some(true))) => "overwrite",
+            _ => return None,
+        };
+        Some(Self {
+            id: (session.clone(), p.request_id.clone()),
+            agent: agent.into(),
+            workspace: event.workspace.clone(),
+            call: p.call_id.clone()?,
+            target: p.input.get("file_path")?.as_str()?.to_owned(),
+            operation,
+        })
+    }
+}
+
+impl Terminal {
+    pub fn from_event(event: &EventEnvelope<PermissionRequestResolvedProperties>) -> Option<Self> {
+        let p = &event.properties;
+        let session = event.session_id.as_ref()?;
+        let agent = root_agent(session, p.identity.as_ref())?;
+        let approved = match (p.outcome, p.reply) {
+            (
+                PermissionRequestOutcome::Approved,
+                Some(PermissionReply::Once | PermissionReply::Always),
+            ) => Some(true),
+            (PermissionRequestOutcome::Rejected, Some(PermissionReply::Reject)) => Some(false),
+            _ => None,
+        };
+        Some(Self {
+            id: (session.clone(), p.request_id.clone()),
+            agent: agent.into(),
+            workspace: event.workspace.clone(),
+            approved,
+        })
+    }
+
+    fn finish(self, binding: Binding) -> Option<Evidence> {
+        let approved = self.approved?;
+        if approved && binding.epoch.is_none() {
+            return None;
+        }
+        Some(Evidence {
+            key: binding.key,
+            epoch: binding.epoch.unwrap_or_default(),
+            session: self.id.0,
+            id: self.id.1,
+            approved,
+        })
+    }
+}
+
 impl Pending {
-    pub fn track(&mut self, request: &RuleFallbackRequest, key: Key, epoch: i64) {
-        self.calls
-            .retain(|_, value| value.time.elapsed() < PREFLIGHT_TTL);
-        if self.calls.len() >= LIMIT {
-            // Most calls will never ask (e.g. Auto allowed them). Bound those
-            // entries separately so they cannot displace real pending requests.
-            if let Some(id) = self
+    pub fn track(&mut self, request: &RuleFallbackRequest, key: Key, epoch: Option<i64>) {
+        self.calls.retain(|_, v| v.time.elapsed() < PREFLIGHT_TTL);
+        self.early.retain(|_, (at, _)| at.elapsed() < PREFLIGHT_TTL);
+        if self.calls.len() >= LIMIT
+            && let Some(id) = self
                 .calls
                 .iter()
-                .min_by_key(|(_, binding)| binding.time)
+                .min_by_key(|(_, b)| b.time)
                 .map(|(k, _)| k.clone())
-            {
-                self.calls.remove(&id);
-            }
+        {
+            self.calls.remove(&id);
         }
         self.calls.insert(
             (request.session_id.clone(), request.call_id.clone()),
@@ -81,84 +163,70 @@ impl Pending {
         );
     }
 
-    pub fn asked(
-        &mut self,
-        event: &EventEnvelope<PermissionRequestAskedProperties>,
-    ) -> Result<(), CapacityExceeded> {
-        let p = &event.properties;
-        let (Some(session), Some(call)) = (&event.session_id, &p.call_id) else {
-            return Ok(());
-        };
-        let Some(agent) = root_agent(session, p.identity.as_ref()) else {
-            return Ok(());
-        };
-        let Entry::Occupied(preflight) = self.calls.entry((session.clone(), call.clone())) else {
-            return Ok(());
-        };
-        let binding = preflight.get();
-        let operation = match (
-            p.tool.as_str(),
-            p.input.get("overwrite").map(|v| v.as_bool()),
-        ) {
-            ("Edit", None) => "edit",
-            ("Write", None | Some(Some(false))) => "create",
-            ("Write", Some(Some(true))) => "overwrite",
-            _ => return Ok(()),
-        };
-        if binding.time.elapsed() >= PREFLIGHT_TTL
-            || (event.workspace.is_some() && event.workspace != binding.workspace)
-            || p.request_id.is_empty()
-            || binding.agent != agent
-            || binding.key.operation != operation
-            || p.input.get("file_path").and_then(|v| v.as_str()) != binding.target.to_str()
-        {
-            return Ok(());
+    fn finish(&mut self, terminal: Terminal, binding: Binding) -> Option<Evidence> {
+        if self.completed.len() >= LIMIT {
+            self.completed.pop_front();
         }
-        let binding = preflight.remove();
-        let full = self.requests.len() >= LIMIT;
-        if let Entry::Vacant(slot) = self.requests.entry((session.clone(), p.request_id.clone())) {
-            if full {
-                return Err(CapacityExceeded);
-            }
-            slot.insert(binding);
-        }
-        Ok(())
+        self.completed.push_back(terminal.id.clone());
+        terminal.finish(binding)
     }
 
-    pub fn resolved(
-        &mut self,
-        event: &EventEnvelope<PermissionRequestResolvedProperties>,
-    ) -> Option<Evidence> {
-        let p = &event.properties;
-        let session = event.session_id.as_deref()?;
-        let Entry::Occupied(request) = self
-            .requests
-            .entry((session.to_owned(), p.request_id.clone()))
-        else {
-            return None;
+    pub fn asked(&mut self, ask: Asked) -> Result<Option<Evidence>, CapacityExceeded> {
+        let Entry::Occupied(preflight) = self.calls.entry((ask.id.0.clone(), ask.call)) else {
+            return Ok(None);
         };
-        let binding = request.get();
-        if (event.workspace.is_some() && event.workspace != binding.workspace)
-            || root_agent(session, p.identity.as_ref())? != binding.agent
+        let binding = preflight.get();
+        if binding.time.elapsed() >= PREFLIGHT_TTL
+            || ask.id.1.is_empty()
+            || !binding.matches(&ask.agent, &ask.workspace)
+            || binding.key.operation != ask.operation
+            || binding.target.to_str() != Some(ask.target.as_str())
+            || self.requests.contains_key(&ask.id)
+            || self.completed.contains(&ask.id)
         {
-            return None;
+            return Ok(None);
         }
-        let binding = request.remove();
-        let approved = match (p.outcome, p.reply) {
-            (
-                PermissionRequestOutcome::Approved,
-                Some(PermissionReply::Once | PermissionReply::Always),
-            ) => true,
-            (PermissionRequestOutcome::Rejected, Some(PermissionReply::Reject)) => false,
-            _ => return None,
-        };
-        Some(Evidence {
-            key: binding.key,
-            epoch: binding.epoch,
-            session: session.to_owned(),
-            id: p.request_id.clone(),
-            approved,
-        })
+        let binding = preflight.remove();
+        if let Some((at, early)) = self.early.remove(&ask.id)
+            && at >= binding.time
+            && binding.matches(&early.agent, &early.workspace)
+        {
+            return Ok(self.finish(early, binding));
+        }
+        if self.requests.len() >= LIMIT {
+            return Err(CapacityExceeded);
+        }
+        self.requests.insert(ask.id, binding);
+        Ok(None)
+    }
+
+    pub fn resolved(&mut self, reply: Terminal) -> Result<Option<Evidence>, CapacityExceeded> {
+        if let Entry::Occupied(request) = self.requests.entry(reply.id.clone()) {
+            if !request.get().matches(&reply.agent, &reply.workspace) {
+                return Ok(None);
+            }
+            let binding = request.remove();
+            return Ok(self.finish(reply, binding));
+        }
+        // A terminal alone never authorizes or revokes. Only keep it if there
+        // is already an eligible preflight in the same session and identity.
+        if !reply.id.1.is_empty()
+            && !self.completed.contains(&reply.id)
+            && self.calls.iter().any(|((session, _), b)| {
+                session == &reply.id.0
+                    && b.time.elapsed() < PREFLIGHT_TTL
+                    && b.matches(&reply.agent, &reply.workspace)
+            })
+        {
+            let full = self.early.len() >= LIMIT;
+            if let Entry::Vacant(slot) = self.early.entry(reply.id.clone()) {
+                if full {
+                    return Err(CapacityExceeded);
+                }
+                slot.insert((Instant::now(), reply));
+            }
+        }
+        Ok(None)
     }
 }
 

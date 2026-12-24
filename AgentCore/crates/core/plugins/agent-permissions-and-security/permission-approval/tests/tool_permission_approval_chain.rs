@@ -896,3 +896,209 @@ async fn several_tools_with_input_rewriters_share_one_runtime() {
         "together\n"
     );
 }
+
+async fn learn_create_candidate(chain: &Chain, dir: &std::path::Path) -> i64 {
+    chain.set_mode("default").await;
+    let first = chain.start(chain.call(
+        "Write",
+        "first",
+        json!({
+            "file_path": "notes.txt", "content": "first"
+        }),
+    ));
+    let pending = chain.wait_pending().await;
+    chain.reply(&pending.id, ReplyChoice::Once).await;
+    completed(verdict(&first.await.unwrap()), "first Write");
+    let path = chain.workspace.join("notes.txt");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "first");
+    std::fs::remove_file(path).unwrap();
+    learn_candidate(dir, "create").await
+}
+
+#[tokio::test]
+async fn aeba_omitted_reply_denies_current_write_without_revoking_candidate() {
+    use codeagent_plugin_permission_approval::contracts::{
+        permission_approval::{ManagePermissionApproval, ReplyPermission},
+        services::permission_approval::PermissionApprovalService,
+    };
+    let data = tempfile::tempdir().unwrap();
+    let dir = data.path();
+    manage(dir, "on").unwrap();
+    let chain = Chain::mount_aeba_files(PermissionConfig::default(), dir).await;
+    let id = learn_create_candidate(&chain, dir).await;
+    let call = chain.start(chain.call(
+        "Write",
+        "omitted",
+        json!({
+            "file_path": "notes.txt", "content": "second"
+        }),
+    ));
+    let pending = chain.wait_pending().await;
+    chain
+        .root
+        .get::<PermissionApprovalService>()
+        .unwrap()
+        .call_async(move |s, _| async move {
+            s.reply_permission(ReplyPermission {
+                request_id: pending.id,
+                reply: None,
+                message: None,
+            })
+            .await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    denied(
+        verdict(&call.await.unwrap()),
+        "missing reply still denies this invocation",
+    );
+    assert!(!chain.workspace.join("notes.txt").exists());
+    // A separate preflight waits behind any reply in the same AEBA worker.
+    let barrier = chain.start(chain.call(
+        "Write",
+        "barrier",
+        json!({
+            "file_path": "other.txt", "content": "barrier"
+        }),
+    ));
+    let pending = chain.wait_pending().await;
+    let stats = manage(dir, "stats").unwrap();
+    let rules = manage(dir, "review").unwrap();
+    chain.reply(&pending.id, ReplyChoice::Reject).await;
+    denied(verdict(&barrier.await.unwrap()), "unrelated barrier");
+    assert!(
+        stats.contains("拒绝 0") && stats.contains("已撤销 0"),
+        "{stats}"
+    );
+    assert!(
+        rules.contains(&format!("{id} candidate")),
+        "implicit rejection should preserve the candidate"
+    );
+}
+
+#[tokio::test]
+async fn explicit_rejection_under_native_ask_revokes_aeba() {
+    use codeagent_plugin_permission::contracts::{
+        permission_rules::{RuleChange, RuleManagement},
+        services::permission_rules::RuleManagementService,
+    };
+    use support::permission_evaluate::scope;
+    let data = tempfile::tempdir().unwrap();
+    let dir = data.path();
+    manage(dir, "on").unwrap();
+    let chain = Chain::mount_aeba_files(PermissionConfig::default(), dir).await;
+    let id = learn_create_candidate(&chain, dir).await;
+    manage(dir, &format!("activate {id}")).unwrap();
+    let rule = Chain::tool_rule("Write", DecisionVote::Ask);
+    let rule_id = rule.id.clone();
+    chain.add_rule(rule).await;
+    let call = chain.start(chain.call(
+        "Write",
+        "native-ask",
+        json!({
+            "file_path": "notes.txt", "content": "second"
+        }),
+    ));
+    let pending = chain.wait_pending().await;
+    chain.reply(&pending.id, ReplyChoice::Reject).await;
+    denied(verdict(&call.await.unwrap()), "reject at native ask");
+    assert!(!chain.workspace.join("notes.txt").exists());
+    chain
+        .root
+        .get::<RuleManagementService>()
+        .unwrap()
+        .call_async(move |service, _| async move {
+            let revision = service
+                .get_permission_rules(scope())
+                .await
+                .unwrap()
+                .revision;
+            service
+                .update_permission_rules(scope(), revision, vec![RuleChange::Remove(rule_id)])
+                .await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut next = chain.start(chain.call(
+        "Write",
+        "after-native-ask",
+        json!({
+            "file_path": "notes.txt", "content": "third"
+        }),
+    ));
+    tokio::select! {
+        result = &mut next => {
+            let _ = result.unwrap();
+            panic!("third Write completed without a prompt");
+        }
+        pending = chain.wait_pending() => {
+            assert!(manage(dir, "stats").unwrap().contains("拒绝 1"));
+            chain.reply(&pending.id, ReplyChoice::Reject).await;
+            denied(verdict(&next.await.unwrap()), "third Write");
+            assert!(!chain.workspace.join("notes.txt").exists());
+        }
+    }
+}
+
+#[tokio::test]
+async fn prepared_create_rechecks_only_its_live_grant_before_invoke() {
+    use std::time::Duration;
+    use tool_execution_contracts::{ToolGateway, ToolPreparation};
+
+    for action in ["revoke", "off", "unchanged"] {
+        let data = tempfile::tempdir().unwrap();
+        let dir = data.path();
+        manage(dir, "on").unwrap();
+        let chain = Chain::mount_aeba_files(PermissionConfig::default(), dir).await;
+        let id = learn_create_candidate(&chain, dir).await;
+        manage(dir, &format!("activate {id}")).unwrap();
+        let path = chain.workspace.join("notes.txt");
+        let call = chain.call(
+            "Write",
+            "prepared",
+            json!({"file_path": "notes.txt", "content": "prepared"}),
+        );
+        let ToolPreparation::Ready(prepared) = chain
+            .service
+            .prepare(call, chain.call_context())
+            .await
+            .unwrap()
+        else {
+            panic!("tool did not prepare");
+        };
+        let before = manage(dir, "list").unwrap();
+        assert!(before.contains("hits=1"), "{before}");
+        assert!(!path.exists());
+        match action {
+            "revoke" => {
+                manage(dir, &format!("revoke {id}")).unwrap();
+            }
+            "off" => {
+                manage(dir, "off").unwrap();
+            }
+            _ => {}
+        }
+        let service = chain.service.clone();
+        let invoking = tokio::spawn(async move { service.invoke(prepared).await.unwrap() });
+        if action != "unchanged" {
+            let pending = chain.wait_pending().await;
+            assert!(!path.exists(), "prepared Write ran after {action}");
+            chain.reply(&pending.id, ReplyChoice::Reject).await;
+        }
+        let result = tokio::time::timeout(Duration::from_secs(5), invoking)
+            .await
+            .expect("dispatch did not settle")
+            .unwrap();
+        if action == "unchanged" {
+            completed(verdict(&result), "unchanged grant");
+            assert_eq!(std::fs::read_to_string(path).unwrap(), "prepared");
+            assert!(manage(dir, "list").unwrap().contains("hits=1"));
+        } else {
+            denied(verdict(&result), "stale grant");
+            assert!(!path.exists());
+        }
+    }
+}

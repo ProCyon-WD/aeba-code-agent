@@ -97,7 +97,7 @@ pub struct PermissionRequestResolvedProperties {
     pub request_id: String,
     /// 终态。
     pub outcome: PermissionRequestOutcome,
-    /// 用户的回复；到期和取消时没有用户回复，不输出。
+    /// 只输出明确选择。SDK 缺省拒绝、到期和取消均无用户回复。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply: Option<PermissionReply>,
     /// 创建请求时其他插件补充的扩展数据，随事件原样传输。

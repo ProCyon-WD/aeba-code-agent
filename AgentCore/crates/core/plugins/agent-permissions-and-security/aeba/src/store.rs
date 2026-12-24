@@ -55,7 +55,7 @@ impl From<rusqlite::Error> for StoreError {
 
 type Result<T> = std::result::Result<T, StoreError>;
 
-const FILE: &str = "aeba.sqlite3";
+pub(crate) const FILE: &str = "aeba.sqlite3";
 const SCHEMA: &str = "
     CREATE TABLE settings(
         id INTEGER PRIMARY KEY CHECK(id=1),
@@ -97,14 +97,30 @@ activate ID 激活一条候选，revoke ID 撤销一条候选或规则
 impl Store {
     /// `dir` is the dedicated AEBA subdirectory under the trusted host data directory.
     pub fn open(dir: &Path) -> Result<Self> {
+        Self::connect(dir, true)
+    }
+
+    /// The worker never creates or migrates a database. SQLite only needs a
+    /// write lock for a real hit or evidence write, not for an off/peek check.
+    pub fn existing(dir: &Path) -> Result<Self> {
+        Self::connect(dir, false)
+    }
+
+    fn connect(dir: &Path, initialize: bool) -> Result<Self> {
         let file = dir.join(FILE);
-        prepare_private_storage(dir, &file)?;
+        prepare_private_storage(dir, &file, initialize)?;
         let mut db = Connection::open_with_flags(
             file,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
         db.busy_timeout(Duration::from_secs(2))?;
         db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")?;
+        if !initialize {
+            if db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? != 1 {
+                return Err(StoreError::Failure("不支持此 AEBA 数据库版本"));
+            }
+            return Ok(Self { db });
+        }
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         match tx.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? {
             0 => tx.execute_batch(SCHEMA)?,
@@ -124,28 +140,34 @@ impl Store {
         Ok(switches(&self.db)?.0)
     }
 
-    /// Revalidate a decision without counting another initial match.
-    pub fn peek(&self, key: &Key) -> Result<Option<i64>> {
-        Ok(self.db.query_row(
-            "SELECT id FROM rules WHERE state='active' AND (SELECT enabled FROM settings WHERE id=1)=1
-             AND (subject,workspace,operation,path)=(?1,?2,?3,?4)",
-            params![key.subject, key.workspace, key.operation, key.path],
-            |row| row.get(0),
-        ).optional()?)
-    }
+    // SQLite cannot infer the current_rule partial-index predicate from
+    // state='active'. State both conditions to avoid scanning revoked history.
+    const PEEK: &str = "SELECT id FROM rules
+         WHERE state!='revoked' AND state='active' AND (SELECT enabled FROM settings WHERE id=1)=1
+         AND (subject,workspace,operation,path)=(?1,?2,?3,?4)";
+    const LOOKUP: &str = "UPDATE rules SET hits=hits+1
+         WHERE state!='revoked' AND state='active' AND (SELECT enabled FROM settings WHERE id=1)=1
+         AND (subject,workspace,operation,path)=(?1,?2,?3,?4) RETURNING id";
 
-    /// The switch check, match and hit counter are a single SQLite statement.
-    pub fn lookup(&mut self, key: &Key) -> Result<Option<i64>> {
+    fn match_active(&self, sql: &str, key: &Key) -> Result<Option<i64>> {
         Ok(self
             .db
             .query_row(
-                "UPDATE rules SET hits=hits+1
-             WHERE state='active' AND (SELECT enabled FROM settings WHERE id=1)=1
-             AND (subject,workspace,operation,path)=(?1,?2,?3,?4) RETURNING id",
+                sql,
                 params![key.subject, key.workspace, key.operation, key.path],
                 |row| row.get(0),
             )
             .optional()?)
+    }
+
+    /// Revalidate without counting another initial match.
+    pub fn peek(&self, key: &Key) -> Result<Option<i64>> {
+        self.match_active(Self::PEEK, key)
+    }
+
+    /// The switch check, match and hit counter are a single SQLite statement.
+    pub fn lookup(&mut self, key: &Key) -> Result<Option<i64>> {
+        self.match_active(Self::LOOKUP, key)
     }
 
     pub fn epoch(&self, key: &Key) -> Result<i64> {
@@ -161,7 +183,9 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (enabled, auto_learn) = switches(&tx)?;
-        if !enabled {
+        // Off stops new preflights. Rejections from already verified calls
+        // must still disarm the target, even if the CLI switched off meanwhile.
+        if approved && !enabled {
             return Ok(());
         }
         if session.is_empty() || request_id.is_empty() {
@@ -391,7 +415,7 @@ fn learn(tx: &rusqlite::Transaction<'_>, key: Option<&Key>) -> Result<usize> {
     Ok(count)
 }
 
-fn prepare_private_storage(dir: &Path, file: &Path) -> Result<()> {
+fn prepare_private_storage(dir: &Path, file: &Path, initialize: bool) -> Result<()> {
     let mut builder = fs::DirBuilder::new();
     let mut options = fs::OpenOptions::new();
     #[cfg(unix)]
@@ -400,7 +424,9 @@ fn prepare_private_storage(dir: &Path, file: &Path) -> Result<()> {
         builder.mode(0o700);
         options.mode(0o600);
     }
-    builder.recursive(true).create(dir)?;
+    if initialize {
+        builder.recursive(true).create(dir)?;
+    }
     let directory = fs::symlink_metadata(dir)?;
     let unsafe_store = StoreError::Failure("AEBA 存储位置或权限不安全");
     if !directory.is_dir() {
@@ -413,7 +439,8 @@ fn prepare_private_storage(dir: &Path, file: &Path) -> Result<()> {
             return Err(unsafe_store);
         }
     }
-    if let Err(error) = options.write(true).create_new(true).open(file)
+    if initialize
+        && let Err(error) = options.write(true).create_new(true).open(file)
         && error.kind() != io::ErrorKind::AlreadyExists
     {
         return Err(error.into());

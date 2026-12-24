@@ -2,7 +2,7 @@
 use super::same_directory;
 use std::path::Path;
 
-/// 同一目录在 Windows 上的常见写法：分隔符、盘符大小写、尾部分隔符和 verbatim 前缀。
+/// 验证各平台的路径等价关系，Windows 额外支持盘符大小写和 verbatim 前缀。
 #[test]
 fn same_directory_accepts_every_spelling_of_one_directory() {
     let base = tempfile::tempdir().unwrap();
@@ -13,9 +13,16 @@ fn same_directory_accepts_every_spelling_of_one_directory() {
     let trailing = format!("{text}/");
     assert!(same_directory(&plain, Path::new(&trailing)), "{trailing}");
     let upper = text.to_uppercase();
-    assert!(same_directory(&plain, Path::new(&upper)), "{upper}");
     let verbatim = format!(r"\\?\{}", text.replace('/', "\\"));
-    assert!(same_directory(&plain, Path::new(&verbatim)), "{verbatim}");
+    if cfg!(windows) {
+        assert!(same_directory(&plain, Path::new(&upper)), "{upper}");
+        assert!(same_directory(&plain, Path::new(&verbatim)), "{verbatim}");
+    } else {
+        if !Path::new(&upper).exists() {
+            assert!(!same_directory(&plain, Path::new(&upper)), "{upper}");
+        }
+        assert!(!same_directory(&plain, Path::new(&verbatim)), "{verbatim}");
+    }
     let child = base.path().join("child").join("..").join("child2");
     assert!(same_directory(&child, &base.path().join("child2")));
 }

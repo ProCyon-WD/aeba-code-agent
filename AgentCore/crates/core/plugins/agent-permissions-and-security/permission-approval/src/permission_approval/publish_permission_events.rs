@@ -182,7 +182,7 @@ pub fn permission_events_for(
                 view,
                 &routing,
                 PermissionRequestOutcome::Rejected,
-                Some(PermissionReply::Reject),
+                reply(view.requested_reply),
             ))),
             AskState::Cancelled => events.push(PermissionEvent::Resolved(resolved(
                 view,

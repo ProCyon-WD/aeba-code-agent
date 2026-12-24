@@ -141,6 +141,16 @@ pub async fn handle_tool_execute_before(
     evaluate: &EvaluatePermission,
     input: &ToolPolicyInput,
 ) -> Result<PreToolDecision, PermissionError> {
+    before_with_provenance(evaluate, input)
+        .await
+        .map(|(decision, _)| decision)
+}
+
+/// Only grants based on an optional rule need a live dispatch-time recheck.
+pub(crate) async fn before_with_provenance(
+    evaluate: &EvaluatePermission,
+    input: &ToolPolicyInput,
+) -> Result<(PreToolDecision, bool), PermissionError> {
     let call = input.call();
     agent_telemetry::event!(
         Info,
@@ -163,18 +173,21 @@ pub async fn handle_tool_execute_before(
     // 退出 plan 模式先经过 permission.plan_mode.exit：没有监听器时直接退出；监听器要求确认时
     // 转成询问，由工具运行时发起审批，批准后才执行退出。进入 plan 模式和问答工具保持直接允许。
     if call.name.as_str() == EXIT_PLAN_MODE {
-        return Ok(plan_mode_exit_decision(
-            evaluate.plan_exit_context(),
-            input.caller().session_id().as_str(),
-        )
-        .await);
+        return Ok((
+            plan_mode_exit_decision(
+                evaluate.plan_exit_context(),
+                input.caller().session_id().as_str(),
+            )
+            .await,
+            false,
+        ));
     }
     if is_exempt_from_permission(call.name.as_str()) {
-        return Ok(PreToolDecision::Allow);
+        return Ok((PreToolDecision::Allow, false));
     }
     // 工具插件在装配时登记豁免：命中则跳过权限判断，不进入四层编排，也不触发结论改写。
     if evaluate.is_tool_exempt(input.registration().source(), call.name.as_str()) {
-        return Ok(PreToolDecision::Allow);
+        return Ok((PreToolDecision::Allow, false));
     }
     let summary = match evaluate.evaluate_tool(input, false).await {
         Ok(summary) => summary,
@@ -220,8 +233,10 @@ pub async fn handle_tool_execute_before(
         rule_vote = ?summary.rule_vote,
         "permission_decided"
     );
-    let decision = summary.decision;
-    Ok(pre_tool_decision(&decision))
+    Ok((
+        pre_tool_decision(&summary.decision),
+        summary.fallback_allowed,
+    ))
 }
 
 fn permission_error_type(error: &PermissionError) -> &'static str {

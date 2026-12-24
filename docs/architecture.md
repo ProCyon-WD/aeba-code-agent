@@ -65,6 +65,6 @@ flowchart TD
 
 [通用契约](../AgentCore/crates/core/contracts/permission-contracts/src/rule_fallback.rs) 将服务输入限定为运行时身份、权限模式、真实注册来源、工作目录、目标路径、覆盖标记和关联 ID。服务只能给出允许或放弃判断。权限引擎以结构化的未命中结果决定是否咨询服务，既有策略默认有明确结果。扩展插件缺失时原生路径仍可用。
 
-[AEBA 插件](../AgentCore/crates/core/plugins/agent-permissions-and-security/aeba/) 在权限插件之前挂载。权限插件对它发布的服务只声明可选依赖。用户开关存放在独立数据库中，不需要通过热卸载更改权限插件生命周期。准入、失败回退、规则审阅和示例见 [AEBA 操作说明](aeba.md)。
+[AEBA 插件](../AgentCore/crates/core/plugins/agent-permissions-and-security/aeba/) 默认在权限插件之前挂载。权限插件通过 Cordis 的 `lease_visible` 在每次调用时获取回退服务，调用结束即释放租约。运行期间卸载或重新挂载服务不会重装权限插件，会话和运行规则及各自的版本继续保留，直到对应作用域结束。用户开关保存在独立数据库中。准入、失败回退、规则审阅和示例见 [AEBA 操作说明](aeba.md)。
 
 本次同时修正了一个影响原生审批的作用域问题。带 run ID 的调用原来会重复读取运行规则，可能漏掉会话规则。现在先读会话，再读运行。这一修正即使在 AEBA 关闭时也生效。

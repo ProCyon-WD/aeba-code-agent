@@ -224,8 +224,8 @@
     },
     {
       "crate": "crates/core/contracts/core-runtime-services",
-      "lines": 3203,
-      "islands": 12,
+      "lines": 3236,
+      "islands": 13,
       "baseline_review": "!761 hook-output-reportable 公开事件契约扩展；2026-12-20 随 !705 同步 master 核准",
       "pub_fanout": 2
     },
@@ -286,7 +286,7 @@
     },
     {
       "crate": "crates/core/contracts/permission-contracts",
-      "lines": 1400,
+      "lines": 1408,
       "islands": 8,
       "pub_fanout": 8
     },
@@ -376,7 +376,7 @@
     },
     {
       "crate": "crates/core/plugins/agent-permissions-and-security/aeba",
-      "lines": 1055,
+      "lines": 1167,
       "islands": 1,
       "pub_fanout": 2
     },
@@ -388,13 +388,13 @@
     },
     {
       "crate": "crates/core/plugins/agent-permissions-and-security/permission",
-      "lines": 10250,
+      "lines": 10333,
       "islands": 3,
       "pub_fanout": 3
     },
     {
       "crate": "crates/core/plugins/agent-permissions-and-security/permission-approval",
-      "lines": 6203,
+      "lines": 6242,
       "islands": 1,
       "pub_fanout": 4
     },
@@ -831,7 +831,7 @@
     },
     {
       "crate": "crates/core/plugins/tools-and-extensions/tool-runtime",
-      "lines": 11635,
+      "lines": 11666,
       "islands": 2,
       "pub_fanout": 4
     },

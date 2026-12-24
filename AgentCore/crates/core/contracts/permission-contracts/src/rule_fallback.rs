@@ -43,6 +43,10 @@ pub struct RuleFallbackError;
 
 /// 可选的未命中判断端口。审批后可能再次判断同一调用，调用方也可能取消等待。
 pub trait PermissionRuleFallback: Send + Sync {
+    /// 原生规则已要求询问。仅登记拒绝关联，不允许查授权、补票或学习批准。
+    /// 实现必须立即返回，不得在回调中访问文件系统或数据库。
+    fn observe_rejection(&self, _request: &RuleFallbackRequest) {}
+
     fn evaluate<'a>(
         &'a self,
         request: &'a RuleFallbackRequest,
@@ -64,6 +68,10 @@ impl Service for PermissionRuleFallbackService {
 }
 
 impl PermissionRuleFallback for PermissionRuleFallbackService {
+    fn observe_rejection(&self, request: &RuleFallbackRequest) {
+        self.0.observe_rejection(request);
+    }
+
     fn evaluate<'a>(
         &'a self,
         request: &'a RuleFallbackRequest,

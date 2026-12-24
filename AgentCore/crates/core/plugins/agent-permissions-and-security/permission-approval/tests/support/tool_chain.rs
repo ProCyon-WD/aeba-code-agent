@@ -666,7 +666,7 @@ impl Chain {
         }
     }
 
-    fn call_context(&self) -> ToolCallContext {
+    pub(crate) fn call_context(&self) -> ToolCallContext {
         let agent = AgentId::from("agent".to_owned());
         let session = SessionId::from("s".to_owned());
         let caller = self

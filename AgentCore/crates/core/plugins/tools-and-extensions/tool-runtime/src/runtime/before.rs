@@ -6,10 +6,11 @@ use cordis_plugin_sdk::{
     CallbackError, Context, DispatchMode, GenerationCancellation, ListenerCall, ListenerKind,
     ListenerResult,
 };
+use core_runtime_services::preflight::BeforeBinding;
 use futures_util::FutureExt;
 use std::{
     panic::AssertUnwindSafe,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 use tokio::sync::Notify;
@@ -36,12 +37,15 @@ struct AssessmentState {
     evaluated: Vec<ToolPolicyId>,
     owners: Vec<GenerationCancellation>,
 }
+pub(crate) fn bound_assessment(request: &ToolBeforeRequest) -> Option<&Arc<Assessment>> {
+    request
+        .binding::<BeforeBinding<ToolBeforeEvaluator>>()?
+        .owner()
+}
 impl Assessment {
     fn check_request(&self, request: &ToolBeforeRequest) -> Result<(), CallbackError> {
         if !std::ptr::eq(request.input(), self.input.as_ref())
-            || !request
-                .binding::<Arc<Self>>()
-                .is_some_and(|bound| std::ptr::eq(bound.as_ref(), self))
+            || !bound_assessment(request).is_some_and(|bound| std::ptr::eq(bound.as_ref(), self))
         {
             return Err(CallbackError::new("invalid before assessment binding"));
         }
@@ -184,8 +188,7 @@ pub(crate) async fn intercept_layer(
         .args::<ToolBeforeRequest>()
         .ok_or_else(|| CallbackError::new("missing before request"))?
         .clone();
-    let assessment = request
-        .binding::<Arc<Assessment>>()
+    let assessment = bound_assessment(&request)
         .ok_or_else(|| CallbackError::new("missing before assessment"))?
         .clone();
     let mut layer = assessment.begin_layer(&request)?;
@@ -271,6 +274,7 @@ pub(super) async fn evaluate(
     runtime: &Context,
     cancellation_poll: Duration,
     required: &[ToolPolicyId],
+    recheck: Arc<OnceLock<ToolBeforeEvaluator>>,
 ) -> Result<
     (
         PreToolDecision,
@@ -281,7 +285,10 @@ pub(super) async fn evaluate(
 > {
     let assessment = Assessment::new(input.clone());
     let _cancel_assessment = CancelAssessment(assessment.clone());
-    let request = ToolBeforeRequest::new(input.clone(), assessment.clone());
+    let request = ToolBeforeRequest::new(
+        input.clone(),
+        BeforeBinding::new(assessment.clone(), recheck),
+    );
     let selected = runtime
         .with_event_routing(EventRouting::Broadcast)
         .events()

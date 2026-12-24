@@ -24,6 +24,7 @@ impl ApprovalStateMachine {
                 ReplyChoice::Always => Err(ApprovalError::InvalidChoice),
                 ReplyChoice::Reject => Ok(AskState::Rejected),
             },
+            AskCommand::DefaultReject { .. } => Ok(AskState::Rejected),
             AskCommand::Cancel(_) => Ok(AskState::Cancelled),
             AskCommand::Expire => Ok(AskState::Expired),
         }

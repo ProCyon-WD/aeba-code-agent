@@ -402,3 +402,179 @@ async fn both_approval_events_must_belong_to_the_preflight_workspace() {
     assert_eq!(check(&ctx, &call).await, Vote::Abstain);
     assert!(manage(&root, "review").unwrap().contains("1 candidate"));
 }
+
+#[test]
+fn queued_rejections_revoke_candidates_and_active_rules_even_after_switch_off() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    for auto in [false, true] {
+        for active in [false, true] {
+            runtime.block_on(disable_with_queued_rejection(auto, active));
+        }
+    }
+}
+
+async fn disable_with_queued_rejection(auto: bool, active: bool) {
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path().canonicalize().unwrap();
+    let admin = |command| manage(&root, command).unwrap();
+    admin("on");
+    if auto {
+        admin("auto-learn on");
+    }
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let ctx = runtime.context();
+    let handle = ctx.plugin(AebaPlugin, root.join("aeba")).await.unwrap();
+    handle.ready().await.unwrap();
+    let mut edit = request(&root);
+    fs::write(&edit.target_path, "initial").unwrap();
+    let mut barrier = edit.clone();
+    barrier.is_recheck = true;
+    assert_eq!(check(&ctx, &edit).await, Vote::Abstain);
+    reply(&ctx, &edit, "initial", Some(PermissionReply::Once));
+    assert_eq!(check(&ctx, &barrier).await, Vote::Abstain);
+    if !auto {
+        admin("learn");
+    }
+    assert!(admin("review").contains("1 candidate"));
+    if active {
+        admin("activate 1");
+    }
+    edit.call_id = "queued".into();
+    let vote = check(&ctx, &edit).await;
+    assert_eq!(vote, if active { Vote::Allow } else { Vote::Abstain });
+
+    // Occupy the only blocking thread before the synchronous listener enqueues
+    // the reply. The CLI uses its own SQLite connection on this test thread.
+    let (ready, started) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let worker = tokio::task::spawn_blocking(move || {
+        ready.send(()).unwrap();
+        wait.recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+    });
+    started.await.unwrap();
+    reply(&ctx, &edit, "queued", Some(PermissionReply::Reject));
+    admin("off");
+    release.send(()).unwrap();
+    worker.await.unwrap();
+    assert_eq!(check(&ctx, &barrier).await, Vote::Abstain);
+    let stats = admin("stats");
+    assert!(
+        stats.contains("拒绝 1") && stats.contains("已撤销 1"),
+        "{stats}"
+    );
+    admin("on");
+    assert!(admin("learn").contains("新增 0"));
+    assert!(admin("list").contains("暂无"));
+    assert_eq!(check(&ctx, &barrier).await, Vote::Abstain);
+    handle.dispose().await.unwrap();
+}
+
+#[tokio::test]
+async fn disabled_checks_and_read_only_rechecks_do_not_need_a_writer() {
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path().canonicalize().unwrap();
+    let admin = |command| manage(&root, command).unwrap();
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let ctx = runtime.context();
+    let handle = ctx.plugin(AebaPlugin, root.join("aeba")).await.unwrap();
+    handle.ready().await.unwrap();
+    let mut edit = request(&root);
+    fs::write(&edit.target_path, "sample").unwrap();
+    let mut recheck = edit.clone();
+    recheck.is_recheck = true;
+    assert_eq!(check(&ctx, &edit).await, Vote::Abstain);
+    assert!(!root.join("aeba").exists());
+    // An empty data directory must not suspend the worker before first use.
+    fs::create_dir(root.join("aeba")).unwrap();
+    assert_eq!(check(&ctx, &edit).await, Vote::Abstain);
+    fs::remove_dir(root.join("aeba")).unwrap();
+
+    admin("on");
+    admin("auto-learn on");
+    assert_eq!(check(&ctx, &edit).await, Vote::Abstain);
+    reply(&ctx, &edit, "initial", Some(PermissionReply::Once));
+    assert_eq!(check(&ctx, &recheck).await, Vote::Abstain);
+    admin("activate 1");
+    let initial = admin("stats");
+    admin("off");
+
+    // A RESERVED lock allows readers. Neither the disabled preflight nor a
+    // recheck may request a write lock, even if the target has a live rule.
+    let db = rusqlite::Connection::open(root.join("aeba/aeba.sqlite3")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let budget = Duration::from_millis(250);
+    edit.call_id = "off-rejection".into();
+    for call in [&edit, &recheck] {
+        assert_eq!(
+            timeout(budget, check(&ctx, call)).await.unwrap(),
+            Vote::Abstain
+        );
+    }
+    db.execute_batch("ROLLBACK").unwrap();
+
+    // A new call made after switch-off cannot generate evidence of either sign.
+    reply(&ctx, &edit, "off-rejection", Some(PermissionReply::Reject));
+    edit.call_id = "off-approval".into();
+    assert_eq!(check(&ctx, &edit).await, Vote::Abstain);
+    reply(&ctx, &edit, "off-approval", Some(PermissionReply::Once));
+    assert_eq!(check(&ctx, &recheck).await, Vote::Abstain);
+    admin("on");
+
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(
+        timeout(budget, check(&ctx, &recheck)).await.unwrap(),
+        Vote::Allow
+    );
+    db.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(admin("stats"), initial);
+    edit.call_id = "after-reenable".into();
+    assert_eq!(check(&ctx, &edit).await, Vote::Allow);
+    assert!(admin("list").contains("hits=1"));
+    handle.dispose().await.unwrap();
+}
+
+#[tokio::test]
+async fn rejection_after_lookup_timeout_revokes_without_waiting_for_storage() {
+    use std::time::Duration;
+    let data = tempfile::tempdir().unwrap();
+    let dir = data.path();
+    let root = dir.canonicalize().unwrap();
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let ctx = runtime.context();
+    let handle = ctx.plugin(AebaPlugin, dir.join("aeba")).await.unwrap();
+    handle.ready().await.unwrap();
+    let mut edit = request(&root);
+    fs::write(&edit.target_path, "initial").unwrap();
+    manage(dir, "on").unwrap();
+    manage(dir, "auto-learn on").unwrap();
+    let mut barrier = edit.clone();
+    barrier.is_recheck = true;
+    assert_eq!(check(&ctx, &edit).await, Vote::Abstain);
+    reply(&ctx, &edit, "initial", Some(PermissionReply::Once));
+    assert_eq!(check(&ctx, &barrier).await, Vote::Abstain);
+    manage(dir, "activate 1").unwrap();
+    assert_eq!(check(&ctx, &barrier).await, Vote::Allow);
+    edit.call_id = "busy".into();
+    let db = rusqlite::Connection::open(dir.join("aeba/aeba.sqlite3")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let result = tokio::time::timeout(Duration::from_millis(250), check(&ctx, &edit)).await;
+    assert!(result.is_err());
+    // Deliver both events before the blocked check can finish.
+    reply(&ctx, &edit, "rejected", Some(PermissionReply::Reject));
+    db.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(check(&ctx, &barrier).await, Vote::Abstain);
+    let stats = manage(dir, "stats").unwrap();
+    assert!(
+        stats.contains("拒绝 1") && stats.contains("已撤销 1"),
+        "{stats}"
+    );
+    handle.dispose().await.unwrap();
+}

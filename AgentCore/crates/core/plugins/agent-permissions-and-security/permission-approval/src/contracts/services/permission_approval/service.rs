@@ -43,6 +43,9 @@ impl ManagePermissionApproval for PermissionApprovalService {
     ) -> ApprovalFuture<'_, PendingPermissions> {
         self.0.list_pending_permissions(q)
     }
+    fn reply_permission(&self, command: ReplyPermission) -> ApprovalFuture<'_, bool> {
+        self.0.reply_permission(command)
+    }
     fn reply_permission_approval(&self, r: ReplyAsk) -> ApprovalFuture<'_, ReplyReceipt> {
         // 回复由协调器处理 Once / Always / Reject 及状态竞争。
         self.0.reply_permission_approval(r)

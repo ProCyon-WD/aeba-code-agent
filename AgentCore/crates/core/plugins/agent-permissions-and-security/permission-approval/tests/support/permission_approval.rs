@@ -130,6 +130,14 @@ impl ManagePermissionApproval for TestManager {
                 .map_err(|_| ApprovalError::Unavailable)?
         })
     }
+    fn reply_permission(&self, command: ReplyPermission) -> ApprovalFuture<'_, bool> {
+        Box::pin(async move {
+            self.0
+                .call_async(|s, _| async move { s.reply_permission(command).await })
+                .await
+                .map_err(|_| ApprovalError::Unavailable)?
+        })
+    }
     fn reply_permission_approval(&self, r: ReplyAsk) -> ApprovalFuture<'_, ReplyReceipt> {
         Box::pin(async move {
             self.0

@@ -489,6 +489,7 @@ impl RuntimeEngine {
             let mut ask_reasons = Vec::new();
             let failed;
             let mut owners = Vec::new();
+            let recheck = Arc::new(OnceLock::new());
             call.boundary(self)?;
             let evaluated = call
                 .diagnostics
@@ -501,6 +502,7 @@ impl RuntimeEngine {
                             &self.context,
                             self.host.limits.cancellation_poll,
                             &required,
+                            recheck.clone(),
                         ),
                         ToolRuntimeError::Unavailable,
                     ),
@@ -532,6 +534,7 @@ impl RuntimeEngine {
                 }));
             let _ = call.permission_precheck.set(PermissionPrecheck {
                 decision,
+                recheck: recheck.get().cloned(),
                 ask_reasons,
                 failed,
                 policies,
@@ -564,8 +567,9 @@ impl RuntimeEngine {
             .cloned()
             .ok_or(ToolRuntimeError::Unavailable)?;
         let PermissionPrecheck {
-            decision,
-            ask_reasons,
+            mut decision,
+            recheck,
+            mut ask_reasons,
             failed,
             policies,
             owners,
@@ -579,6 +583,24 @@ impl RuntimeEngine {
             ToolCancellationView::new(call.signal.clone()),
             ToolCallOrigin::from_context(call.context.request()),
         ));
+        // Only a direct, conditional grant needs refreshing here. Do not replay
+        // the before waterfall or relax a denial or an existing request to ask.
+        if !failed
+            && matches!(decision, PreToolDecision::Allow)
+            && let Some(check) = recheck
+        {
+            decision = self
+                .control_callback(call, async { check(input.clone()).await })
+                .await?;
+            call.boundary(self)?;
+            if let PreToolDecision::Ask { reason } = &decision {
+                // A permit for the original preflight cannot answer a new ask.
+                if call.kernel_approved.load(Ordering::Acquire) {
+                    return Err(ToolRuntimeError::InvalidPreparation);
+                }
+                ask_reasons.push(reason.clone());
+            }
+        }
         match decision {
             PreToolDecision::Deny { reason, code } => {
                 return Ok(denied(reason, code));
@@ -979,6 +1001,7 @@ impl Drop for NotificationTail {
 /// 放行之前完成的权限检查结论。
 #[derive(Clone)]
 pub(super) struct PermissionPrecheck {
+    recheck: Option<ToolBeforeEvaluator>,
     policies: Arc<super::registry::BeforeSnapshot>,
     owners: Vec<cordis_plugin_sdk::GenerationCancellation>,
     /// 各监听方合并后的最严格结论。

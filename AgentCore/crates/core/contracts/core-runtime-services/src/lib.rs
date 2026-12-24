@@ -9,6 +9,7 @@ pub mod event_scopes;
 pub mod http_server;
 pub mod inspector;
 pub mod lifecycle;
+pub mod preflight;
 pub mod public_events;
 pub use lifecycle::*;
 pub mod llm;

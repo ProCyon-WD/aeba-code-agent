@@ -6,8 +6,8 @@ use super::{
 use crate::contracts::permission_approval::*;
 use serde_json::Value;
 use std::future::Future;
-use std::sync::Arc;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::{
     collections::BTreeMap,
     sync::{
@@ -24,8 +24,7 @@ pub(crate) type PrepareEffect =
 
 /// 询问创建之前的扩展步骤：让其他插件补充随通知事件发出的扩展数据。
 /// 步骤不可用时审批插件按没有扩展数据继续，不阻断询问。
-pub(crate) type ExtendAsk =
-    Arc<dyn Fn(ExtendAskInput) -> ExtendAskFuture + Send + Sync>;
+pub(crate) type ExtendAsk = Arc<dyn Fn(ExtendAskInput) -> ExtendAskFuture + Send + Sync>;
 
 /// 扩展步骤的输入：即将创建的请求的定位信息。
 #[derive(Clone, Debug)]
@@ -163,7 +162,7 @@ impl PermissionApproval {
                         error.type = approval_error_type(&error),
                         "approval_maintenance_effect_prepare_failed"
                     )
-                },
+                }
             }
         }
         Ok(())
@@ -215,7 +214,10 @@ impl PermissionApproval {
         Ok(())
     }
     /// 校验其他插件补充的扩展数据：和展示材料共用一个大小上限，嵌套深度不超过 64 层。
-    pub(super) fn validate_extras(&self, extras: &BTreeMap<String, Value>) -> Result<(), ApprovalError> {
+    pub(super) fn validate_extras(
+        &self,
+        extras: &BTreeMap<String, Value>,
+    ) -> Result<(), ApprovalError> {
         let mut remaining = self.limits.payload_limit;
         for (key, value) in extras {
             remaining = remaining
@@ -359,6 +361,76 @@ impl PermissionApproval {
             }
         }
     }
+    fn submit_reply(&self, command: ReplyAsk, explicit: bool) -> ApprovalFuture<'_, ReplyReceipt> {
+        Box::pin(async move {
+            // 1. 先检查回复权限和命令格式，再读取同一 scope 下的请求。
+            self.validate_command(
+                &command.request_id,
+                &command.command_id,
+                command.message.as_deref(),
+            )?;
+            let record = self.read(command.request_id.clone()).await?;
+            // 2. 仅在待处理请求允许 Always 时准备效果调用；准备不等于开始执行。
+            let (prepared, start) = if record.view.state == AskState::Pending
+                && command.choice == ReplyChoice::Always
+                && record.view.allowed_replies.contains(&ReplyChoice::Always)
+            {
+                self.reply_effect(&record).await
+            } else {
+                (EffectPreparation::None, None)
+            };
+            // 3. 在 Store 中原子处理状态竞争、命令重放及效果记录，防止重复接受决定。
+            let _commit = self.committing();
+            let request_id = command.request_id.clone();
+            let decision = if explicit {
+                AskCommand::Reply(command, prepared)
+            } else {
+                AskCommand::DefaultReject {
+                    command_id: command.command_id,
+                    message: command.message,
+                }
+            };
+            let outcome = self.store.transition(request_id, decision).await?;
+            let result = self.project(outcome)?;
+            // 4. 仅本次确实提交了新决定，才启动已接受的长期效果。
+            // 执行交给 Cordis 受管回调；Reply 客户端断开不会撤销已接受的决定。
+            if result.applied
+                && result.request.effect_state == AlwaysEffectState::Pending
+                && let Some(start) = start
+            {
+                if let Err(error) = start() {
+                    agent_telemetry::event!(
+                        Error,
+                        "approval_reply_effect_start_failed",
+                        approval_id = &result.request.id,
+                    );
+                    tracing::error!(
+                        target: crate::LOG_TARGET,
+                        request_id = %result.request.id,
+                        error.type = approval_error_type(&error),
+                        "approval_reply_effect_start_failed"
+                    );
+                }
+            }
+            // 5. 用户拒绝一个请求后，级联取消同一会话作用域内其他等待中的请求，并记录引起取消的请求；
+            //    批准只影响当前请求。用户正常回复后重置该会话的连续超时计数。
+            if result.applied {
+                if result.request.state == AskState::Rejected {
+                    let _commit = self.committing();
+                    self.project(
+                        self.store
+                            .close_pending(
+                                Some(result.request.scope.clone()),
+                                Some(result.request.id.clone()),
+                            )
+                            .await?,
+                    )?;
+                }
+                self.reset_timeout_streak(&result.request.scope);
+            }
+            Ok(result)
+        })
+    }
 }
 
 fn approval_error_type(error: &ApprovalError) -> &'static str {
@@ -463,71 +535,11 @@ impl ManagePermissionApproval for PermissionApproval {
         })
     }
     fn reply_permission_approval(&self, command: ReplyAsk) -> ApprovalFuture<'_, ReplyReceipt> {
-        Box::pin(async move {
-            // 1. 先检查回复权限和命令格式，再读取同一 scope 下的请求。
-            self.validate_command(
-                &command.request_id,
-                &command.command_id,
-                command.message.as_deref(),
-            )?;
-            let record = self.read(command.request_id.clone()).await?;
-            // 2. 仅在待处理请求允许 Always 时准备效果调用；准备不等于开始执行。
-            let (prepared, start) = if record.view.state == AskState::Pending
-                && command.choice == ReplyChoice::Always
-                && record.view.allowed_replies.contains(&ReplyChoice::Always)
-            {
-                self.reply_effect(&record).await
-            } else {
-                (EffectPreparation::None, None)
-            };
-            // 3. 在 Store 中原子处理状态竞争、命令重放及效果记录，防止重复接受决定。
-            let _commit = self.committing();
-            let outcome = self
-                .store
-                .transition(
-                    command.request_id.clone(),
-                    AskCommand::Reply(command, prepared),
-                )
-                .await?;
-            let result = self.project(outcome)?;
-            // 4. 仅本次确实提交了新决定，才启动已接受的长期效果。
-            // 执行交给 Cordis 受管回调；Reply 客户端断开不会撤销已接受的决定。
-            if result.applied
-                && result.request.effect_state == AlwaysEffectState::Pending
-                && let Some(start) = start
-            {
-                if let Err(error) = start() {
-                    agent_telemetry::event!(
-                        Error,
-                        "approval_reply_effect_start_failed",
-                        approval_id = &result.request.id,
-                    );
-                    tracing::error!(
-                        target: crate::LOG_TARGET,
-                        request_id = %result.request.id,
-                        error.type = approval_error_type(&error),
-                        "approval_reply_effect_start_failed"
-                    );
-                }
-            }
-            // 5. 用户拒绝一个请求后，级联取消同一会话作用域内其他等待中的请求，并记录引起取消的请求；
-            //    批准只影响当前请求。用户正常回复后重置该会话的连续超时计数。
-            if result.applied {
-                if result.request.state == AskState::Rejected {
-                    let _commit = self.committing();
-                    self.project(
-                        self.store
-                            .close_pending(
-                                Some(result.request.scope.clone()),
-                                Some(result.request.id.clone()),
-                            )
-                            .await?,
-                    )?;
-                }
-                self.reset_timeout_streak(&result.request.scope);
-            }
-            Ok(result)
-        })
+        self.submit_reply(command, true)
+    }
+    fn reply_permission(&self, command: ReplyPermission) -> ApprovalFuture<'_, bool> {
+        let explicit = command.reply.is_some();
+        command.submit(|reply| self.submit_reply(reply, explicit))
     }
     fn wait_permission_approval(&self, id: String) -> ApprovalFuture<'_, AskResolution> {
         Box::pin(async move {

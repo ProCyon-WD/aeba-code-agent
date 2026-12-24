@@ -91,6 +91,18 @@ impl ToolEvaluation<'_> {
         })
     }
 
+    pub(super) fn observe_rejection(&self, context: &Context, eval: &Evaluation) {
+        if !self.is_recheck
+            && let Some(request) = self.request(eval)
+            && let Ok(service) = context.lease_visible::<PermissionRuleFallbackService>()
+        {
+            // 观察失败不得中断原生询问，也不能改变已有的规则票。
+            let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                service.call(|provider| provider.observe_rejection(&request))
+            }));
+        }
+    }
+
     pub(super) async fn fallback_allows(
         &self,
         context: &Context,
@@ -98,9 +110,6 @@ impl ToolEvaluation<'_> {
         policies: &[Arc<dyn PermissionPolicy>],
         directories: &WorkingDirectories,
     ) -> bool {
-        let Ok(service) = context.get::<PermissionRuleFallbackService>() else {
-            return false;
-        };
         let Some(request) = self.request(eval) else {
             return false;
         };
@@ -108,6 +117,7 @@ impl ToolEvaluation<'_> {
             return false;
         };
         if !alternate_paths_unmatched(eval, &request, policy.as_ref()).await {
+            self.observe_rejection(context, eval);
             return false;
         }
         // 即便当前模式通常会忽略路径询问，也不允许扩展在这类询问上提前给出允许。
@@ -122,10 +132,15 @@ impl ToolEvaluation<'_> {
         if deadline <= Instant::now() {
             return false;
         }
+        // 可选回退服务按调用获取租约。通过 InjectSpec 绑定会在热插拔时重装权限插件，
+        // 连带丢弃仍然有效的会话和运行规则。租约仅在本次有时限的调用中持有。
+        let Ok(service) = context.lease_visible::<PermissionRuleFallbackService>() else {
+            return false;
+        };
         let call =
-            service.call_async(move |service, _| async move { service.evaluate(&request).await });
+            service.call_async(move |service| async move { service.evaluate(&request).await });
         let result = tokio::time::timeout_at(deadline, AssertUnwindSafe(call).catch_unwind()).await;
-        matches!(result, Ok(Ok(Ok(Ok(RuleFallbackDecision::Allow)))))
+        matches!(result, Ok(Ok(Ok(RuleFallbackDecision::Allow))))
             && !self.input.cancellation().is_cancelled()
             && Instant::now() < deadline
     }

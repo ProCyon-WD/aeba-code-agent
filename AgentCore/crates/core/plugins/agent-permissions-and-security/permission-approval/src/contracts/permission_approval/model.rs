@@ -75,7 +75,7 @@ pub enum AskState {
     Pending,
     /// Approved for this request.
     Approved,
-    /// Rejected by the user.
+    /// Rejected explicitly or by the SDK default when no choice was supplied.
     Rejected,
     /// Cancelled by the applicant or closing scope.
     Cancelled,
@@ -391,8 +391,7 @@ pub struct PendingPermissions {
 pub struct ReplyPermission {
     /// 权限请求 ID。
     pub request_id: String,
-    /// 回复决策；没有传时按拒绝处理。
-    // TODO(回复默认值)：规格里 reply 是可选项但没有说明默认值，这里按最安全的拒绝处理。
+    /// 缺省时拒绝当前操作，保留未作明确选择的语义，不作为长期偏好。
     pub reply: Option<ReplyChoice>,
     /// 用户反馈文本。
     pub message: Option<String>,

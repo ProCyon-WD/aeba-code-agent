@@ -38,25 +38,7 @@ pub trait ManagePermissionApproval: Send + Sync {
     /// 首次决定与同一决定的幂等重试返回 true。相反决定或变更已提交的回复返回冲突。
     /// 请求不存在返回 NotFound，请求已取消或过期返回 Gone。
     fn reply_permission(&self, command: ReplyPermission) -> ApprovalFuture<'_, bool> {
-        Box::pin(async move {
-            // Replay and finalization must be decided in the same transaction.
-            // Reading the terminal state first would accept an opposite decision.
-            let choice = command.reply.unwrap_or(ReplyChoice::Reject);
-            self.reply_permission_approval(ReplyAsk {
-                request_id: command.request_id,
-                command_id: format!("sdk.reply:{choice:?}"),
-                choice,
-                message: command.message,
-            })
-            .await
-            .map(|_| true)
-            .map_err(|err| match err {
-                ApprovalError::AlreadyFinalized(
-                    state @ (AskState::Cancelled | AskState::Expired),
-                ) => ApprovalError::Gone(state),
-                other => other,
-            })
-        })
+        command.submit(|reply| self.reply_permission_approval(reply))
     }
     /// Observe until the request and any effect are complete.
     fn wait_permission_approval(&self, id: String) -> ApprovalFuture<'_, AskResolution>;
@@ -67,6 +49,31 @@ pub trait ManagePermissionApproval: Send + Sync {
         &self,
         scope: AskScope,
     ) -> ApprovalFuture<'_, CancelScopeReceipt>;
+}
+
+impl ReplyPermission {
+    /// Keep the SDK retry key stable across an omitted reply and a retry with
+    /// explicit Reject. Only the first committed decision produces an event.
+    pub(crate) fn submit<'a>(
+        self,
+        submit: impl FnOnce(ReplyAsk) -> ApprovalFuture<'a, ReplyReceipt>,
+    ) -> ApprovalFuture<'a, bool> {
+        let choice = self.reply.unwrap_or(ReplyChoice::Reject);
+        let decision = submit(ReplyAsk {
+            request_id: self.request_id,
+            command_id: format!("sdk.reply:{choice:?}"),
+            choice,
+            message: self.message,
+        });
+        Box::pin(async move {
+            decision.await.map(|_| true).map_err(|err| match err {
+                ApprovalError::AlreadyFinalized(
+                    state @ (AskState::Cancelled | AskState::Expired),
+                ) => ApprovalError::Gone(state),
+                other => other,
+            })
+        })
+    }
 }
 
 /// Clock is read inside business storage transactions.
@@ -103,6 +110,13 @@ pub struct AskRecord {
 pub enum AskCommand {
     /// User reply and preflighted effect availability.
     Reply(ReplyAsk, EffectPreparation),
+    /// SDK decision omitted. The operation is denied without a user choice.
+    DefaultReject {
+        /// Retry key shared with an explicit rejection.
+        command_id: String,
+        /// Optional SDK feedback.
+        message: Option<String>,
+    },
     /// Applicant cancellation.
     Cancel(CancelAsk),
     /// Business deadline processing.

@@ -62,6 +62,8 @@ pub(crate) struct DecisionSummary {
     /// 权限插件四层编排得出的原始结论，用于诊断日志区分改写前后的结论。
     pub(crate) original_decision: PermissionDecision,
     pub(crate) source: DecisionSource,
+    /// 只有实际使用扩展允许票的调用才需要在派发前再次检查。
+    pub(crate) fallback_allowed: bool,
     pub(crate) rule_vote: DecisionVote,
     pub(crate) mode_id: String,
     /// 本次判断使用的调用资料；结论改写事件按它定位这次调用。
@@ -224,6 +226,7 @@ impl EvaluatePermission {
                 decision: decision.clone(),
                 original_decision: decision,
                 source: DecisionSource::SystemWhitelist,
+                fallback_allowed: false,
                 rule_vote: DecisionVote::Abstain,
                 mode_id,
                 request: request.clone(),
@@ -242,17 +245,29 @@ impl EvaluatePermission {
             paths: Arc::new(directories.clone()),
         };
         // 7. 第 1 步：规则判断，得到结果 A。一期只有规则这一个检查项；没有检查项时结果为询问。
+        let mut fallback_allowed = false;
+        let fallback = if self.config.interactive && mode.supports_rule_fallback() {
+            self.fallback_context.as_ref().zip(tool.as_ref())
+        } else {
+            None
+        };
         let rule_result = match policies.first() {
             Some(policy) => match policy.evaluate_match(&eval).await? {
-                Some(result) => result,
+                Some(result) => {
+                    if result.vote == DecisionVote::Ask
+                        && let Some((context, tool)) = fallback
+                    {
+                        tool.observe_rejection(context, &eval);
+                    }
+                    result
+                }
                 None => {
-                    if self.config.interactive
-                        && mode.supports_rule_fallback()
-                        && let (Some(context), Some(tool)) = (&self.fallback_context, tool)
+                    if let Some((context, tool)) = fallback
                         && tool
                             .fallback_allows(context, &eval, &policies, &directories)
                             .await
                     {
+                        fallback_allowed = true;
                         VoteWithReason {
                             vote: DecisionVote::Allow,
                             reason: "rule fallback allowed the operation".into(),
@@ -279,6 +294,7 @@ impl EvaluatePermission {
                 decision: decision.clone(),
                 original_decision: decision,
                 source: DecisionSource::Rules,
+                fallback_allowed: false,
                 rule_vote: DecisionVote::Deny,
                 mode_id,
                 request: request.clone(),
@@ -301,6 +317,7 @@ impl EvaluatePermission {
                 decision: decision.clone(),
                 original_decision: decision,
                 source: DecisionSource::ReadOnlyWithoutPath,
+                fallback_allowed: false,
                 rule_vote: eval.rule_outcome,
                 mode_id,
                 request: request.clone(),
@@ -357,6 +374,7 @@ impl EvaluatePermission {
             decision: decision.clone(),
             original_decision: decision,
             source,
+            fallback_allowed,
             rule_vote: eval.rule_outcome,
             mode_id,
             request: eval.request.clone(),
