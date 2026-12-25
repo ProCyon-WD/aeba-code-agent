@@ -376,7 +376,7 @@
     },
     {
       "crate": "crates/core/plugins/agent-permissions-and-security/aeba",
-      "lines": 1167,
+      "lines": 2223,
       "islands": 1,
       "pub_fanout": 2
     },

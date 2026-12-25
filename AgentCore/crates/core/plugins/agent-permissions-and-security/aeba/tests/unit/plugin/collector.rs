@@ -48,7 +48,15 @@ fn track_with_epoch(state: &mut Pending, call: &str, epoch: Option<i64>) {
         overwrite: None,
         is_recheck: false,
     };
-    state.track(&request, key(), epoch);
+    state.track(
+        &request,
+        key(),
+        epoch,
+        Some(CapturedQuery {
+            generation: 1,
+            text: "user query".into(),
+        }),
+    );
 }
 
 fn ask(id: &str) -> Asked {
@@ -212,6 +220,7 @@ fn either_publication_order_revokes_once_and_releases_the_request() {
         track(&mut state, "c");
         let rejection = deliver_pair(&mut state, Rejected, terminal_first).unwrap();
         assert!(!rejection.approved);
+        assert!(rejection.query.is_none());
         db.record_reply(&rejection).unwrap();
         assert_eq!(db.peek(&key()).unwrap(), None);
         assert!(db.command("stats").unwrap().contains("拒绝 1"));
@@ -226,6 +235,10 @@ fn only_a_learning_preflight_can_credit_an_approval_in_either_order() {
         let approval = deliver_pair(&mut state, Approved, terminal_first).unwrap();
         assert!(approval.approved);
         assert_eq!(approval.epoch, 7);
+        assert_eq!(
+            approval.query.as_ref().map(|q| q.text.as_str()),
+            Some("user query")
+        );
         assert_eq!(approval.key, key());
         for outcome in [Approved, Rejected, Cancelled, Expired] {
             let mut state = Pending::default();
@@ -353,4 +366,13 @@ fn duplicate_terminal_cannot_fill_early_slots_while_other_calls_are_pending() {
     );
     assert!(state.early.is_empty());
     assert_eq!(state.calls.len(), 1);
+}
+
+#[test]
+fn reused_pending_call_id_has_no_unambiguous_query() {
+    let mut state = Pending::default();
+    track(&mut state, "c");
+    track(&mut state, "c");
+    let evidence = deliver_pair(&mut state, Approved, false).unwrap();
+    assert!(evidence.query.is_none());
 }

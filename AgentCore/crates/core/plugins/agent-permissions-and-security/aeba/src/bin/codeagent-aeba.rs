@@ -1,7 +1,7 @@
 //! Offline administrative CLI. Pass the same data directory as the Core.
 use std::{env, io, path::PathBuf, process::ExitCode};
 
-const USAGE: &str = "codeagent-aeba --data-dir <Core 绝对数据目录> [status|on|off|auto-learn on|off|learn|review|list|activate ID|revoke ID|stats]";
+const USAGE: &str = "codeagent-aeba --data-dir <Core 绝对数据目录> [status|on|off|learner local|llm|auto-learn on|off|learn-interval N|learn|learn-status|review|list|activate ID|revoke ID|stats]";
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);

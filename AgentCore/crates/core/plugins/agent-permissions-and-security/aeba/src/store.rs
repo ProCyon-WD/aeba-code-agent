@@ -1,6 +1,9 @@
 //! A local approval is evidence for one exact key. Only `activate` can grant it.
 //! All connections share the switches and rules in SQLite, with no in-memory cache.
 
+mod offline;
+mod settings;
+
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::{fmt, fs, io, path::Path, time::Duration};
 
@@ -16,12 +19,21 @@ pub(crate) struct Store {
     db: Connection,
 }
 
+// Input captured before an opt-out must never be persisted on a later opt-in,
+// even if the user answered an outstanding prompt after both changes.
+#[derive(Clone)]
+pub(crate) struct CapturedQuery {
+    pub generation: i64,
+    pub text: String,
+}
+
 pub(crate) struct Evidence {
     pub key: Key,
     pub session: String,
     pub id: String,
     pub approved: bool,
     pub epoch: i64,
+    pub query: Option<CapturedQuery>,
 }
 
 // Neither SQLite diagnostics nor OS errors containing local paths should escape.
@@ -89,7 +101,9 @@ const SCHEMA: &str = "
 
 const HELP: &str = "用法：codeagent-aeba --data-dir <数据目录> <命令>
 status 查看开关，on 开启，off 暂停记录和匹配并保留规则
-learn 从新批准中生成精确候选，auto-learn on|off 控制自动生成候选
+learner local|llm 选择本地计数或由 Core 小模型离线学习
+learn 手动学习，auto-learn on|off 控制自动生成候选
+learn-interval N 设置模型学习批量触发阈值，learn-status 查看队列和用量
 review 查看候选，list 查看候选和已激活规则，stats 查看统计
 activate ID 激活一条候选，revoke ID 撤销一条候选或规则
 只有显式激活的规则才能命中。";
@@ -100,7 +114,7 @@ impl Store {
         Self::connect(dir, true)
     }
 
-    /// The worker never creates or migrates a database. SQLite only needs a
+    /// The read path never creates or migrates a database. SQLite only needs a
     /// write lock for a real hit or evidence write, not for an off/peek check.
     pub fn existing(dir: &Path) -> Result<Self> {
         Self::connect(dir, false)
@@ -115,23 +129,23 @@ impl Store {
         )?;
         db.busy_timeout(Duration::from_secs(2))?;
         db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")?;
-        if !initialize {
-            if db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? != 1 {
-                return Err(StoreError::Failure("不支持此 AEBA 数据库版本"));
-            }
-            return Ok(Self { db });
+        // Polling learn-status must not compete with evidence writers for
+        // BEGIN IMMEDIATE. Only initialization or a v1 migration needs it.
+        let version = db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
+        match version {
+            2 => return Ok(Self { db }),
+            1 if !initialize => return Ok(Self { db }),
+            0 | 1 if initialize => {}
+            _ => return Err(StoreError::Failure("不支持此 AEBA 数据库版本")),
         }
+        // Another process may have completed the upgrade while we waited.
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         match tx.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? {
             0 => tx.execute_batch(SCHEMA)?,
-            1 => {}
+            1 | 2 => {}
             _ => return Err(StoreError::Failure("不支持此 AEBA 数据库版本")),
         }
-        // Also install on existing v1 stores. No data or schema-version migration.
-        tx.execute_batch(
-            "CREATE INDEX IF NOT EXISTS revoked_by_target
-             ON rules(subject,workspace,operation,path,id) WHERE state='revoked';",
-        )?;
+        settings::upgrade(&tx)?;
         tx.commit()?;
         Ok(Self { db })
     }
@@ -196,6 +210,7 @@ impl Store {
         if approved && evidence.epoch != revocation_epoch(&tx, key)? {
             return Ok(());
         }
+        settings::upgrade(&tx)?;
         // Evidence for an existing candidate or active grant is already covered.
         // Never leave it queued to recreate the rule after a manual revocation.
         let added = tx.execute(
@@ -203,7 +218,7 @@ impl Store {
              VALUES(?1,?2,?3,?4,?5,?6,?7,?7 AND NOT EXISTS (
                 SELECT 1 FROM rules WHERE state!='revoked'
                 AND (subject,workspace,operation,path)=(?3,?4,?5,?6)))
-             ON CONFLICT(session,request_id) DO UPDATE SET approved=0,pending=0
+             ON CONFLICT(session,request_id) DO UPDATE SET approved=0,pending=0,query=NULL,support=0
              WHERE evidence.approved=1 AND excluded.approved=0
              AND (evidence.subject,evidence.workspace,evidence.operation,evidence.path)=(?3,?4,?5,?6)",
             params![session, request_id, key.subject, key.workspace, key.operation, key.path, approved],
@@ -213,11 +228,7 @@ impl Store {
         }
         let scope = params![key.subject, key.workspace, key.operation, key.path];
         if !approved {
-            tx.execute(
-                "UPDATE evidence SET pending=0 WHERE pending=1
-                 AND (subject,workspace,operation,path)=(?1,?2,?3,?4)",
-                scope,
-            )?;
+            settings::forget(&tx, key)?;
             tx.execute(
                 "UPDATE rules SET state='revoked',revoked_at=unixepoch() WHERE state!='revoked'
                  AND (subject,workspace,operation,path)=(?1,?2,?3,?4)",
@@ -229,8 +240,18 @@ impl Store {
                  AND (subject,workspace,operation,path)=(?1,?2,?3,?4)",
                 scope,
             )?;
-            if covered == 0 && auto_learn {
-                learn(&tx, Some(key))?;
+            if covered == 0 {
+                if settings::uses_llm(&tx)? {
+                    if let Some(query) = &evidence.query {
+                        tx.execute(
+                            "UPDATE evidence SET query=?3 WHERE session=?1 AND request_id=?2 AND pending=1
+                             AND (SELECT generation FROM learner WHERE id=1)=?4",
+                            params![session,request_id,query.text,query.generation],
+                        )?;
+                    }
+                } else if auto_learn {
+                    learn(&tx, Some(key))?;
+                }
             }
         }
         tx.commit()?;
@@ -240,24 +261,30 @@ impl Store {
     pub fn command(&mut self, args: &str) -> Result<String> {
         let words: Vec<_> = args.split_whitespace().collect();
         match words.as_slice() {
+            ["learner", "local" | "llm"] => self.set_learner(words[1] == "llm"),
+            ["learn-interval", n] => self.set_interval(n),
+            ["learn-status"] => self.learn_status(),
             [] | ["status"] => {
                 let (enabled, auto) = switches(&self.db)?;
                 Ok(format!(
-                    "AEBA {}，auto-learn {}。使用 help 查看命令。",
+                    "AEBA {}，auto-learn {}，learner {}。使用 help 查看命令。",
                     on_off(enabled),
-                    on_off(auto)
+                    on_off(auto),
+                    if settings::uses_llm(&self.db)? {
+                        "llm"
+                    } else {
+                        "local"
+                    }
                 ))
             }
             ["on" | "off"] => {
                 let enabled = words[0] == "on";
-                self.db
-                    .execute("UPDATE settings SET enabled=?1 WHERE id=1", [enabled])?;
+                self.set_switch(false, enabled)?;
                 Ok(format!("AEBA {}", on_off(enabled)))
             }
             ["auto-learn", "on" | "off"] => {
                 let auto = words[1] == "on";
-                self.db
-                    .execute("UPDATE settings SET auto_learn=?1 WHERE id=1", [auto])?;
+                self.set_switch(true, auto)?;
                 Ok(format!("auto-learn {}，候选仍需手动激活。", on_off(auto)))
             }
             ["learn"] => {
@@ -266,6 +293,11 @@ impl Store {
                     .transaction_with_behavior(TransactionBehavior::Immediate)?;
                 if !switches(&tx)?.0 {
                     return Err(StoreError::Failure("AEBA 已关闭，请先执行 on。"));
+                }
+                if settings::uses_llm(&tx)? {
+                    let message = settings::schedule(&tx)?;
+                    tx.commit()?;
+                    return Ok(message);
                 }
                 let count = learn(&tx, None)?;
                 tx.commit()?;
@@ -318,6 +350,13 @@ impl Store {
             if !revoked {
                 return Err(StoreError::Failure("规则不存在。"));
             }
+        } else {
+            let key = tx.query_row(
+                "SELECT subject,workspace,operation,path FROM rules WHERE id=?1",
+                [id],
+                settings::read_key,
+            )?;
+            settings::forget(&tx, &key)?;
         }
         tx.commit()?;
         Ok(format!("已撤销规则 {id}。"))
@@ -325,7 +364,7 @@ impl Store {
 
     fn list(&self, candidates_only: bool) -> Result<String> {
         let mut statement = self.db.prepare(
-            "SELECT id,state,subject,workspace,operation,path,hits,approvals FROM rules
+            "SELECT id,state,subject,workspace,operation,path,hits,approvals,source FROM rules
              WHERE state='candidate' OR (?1=0 AND state='active') ORDER BY id",
         )?;
         // Quote untrusted strings so file names cannot inject extra lines or terminal escapes.
@@ -338,7 +377,8 @@ impl Store {
             let path: String = row.get(5)?;
             let hits: i64 = row.get(6)?;
             let approvals: i64 = row.get(7)?;
-            Ok(format!("{id} {state} subject={subject:?} workspace={workspace:?} operation={operation:?} path={path:?} approvals={approvals} hits={hits}"))
+            let source: String = row.get(8)?;
+            Ok(format!("{id} {state} subject={subject:?} workspace={workspace:?} operation={operation:?} path={path:?} approvals={approvals} hits={hits} source={source}"))
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
         if lines.is_empty() {
             Ok(if candidates_only {
@@ -404,11 +444,13 @@ fn learn(tx: &rusqlite::Transaction<'_>, key: Option<&Key>) -> Result<usize> {
         "INSERT INTO rules(subject,workspace,operation,path,approvals)
          SELECT subject,workspace,operation,path,count(*) FROM evidence WHERE pending=1
          AND (?1 IS NULL OR (subject,workspace,operation,path)=(?1,?2,?3,?4))
-         GROUP BY subject,workspace,operation,path ORDER BY min(id)",
+         GROUP BY subject,workspace,operation,path ORDER BY min(id)
+         ON CONFLICT(subject,workspace,operation,path) WHERE state!='revoked'
+         DO UPDATE SET approvals=rules.approvals+excluded.approvals",
         filter,
     )?;
     tx.execute(
-        "UPDATE evidence SET pending=0 WHERE pending=1
+        "UPDATE evidence SET pending=0,query=NULL WHERE pending=1
          AND (?1 IS NULL OR (subject,workspace,operation,path)=(?1,?2,?3,?4))",
         filter,
     )?;

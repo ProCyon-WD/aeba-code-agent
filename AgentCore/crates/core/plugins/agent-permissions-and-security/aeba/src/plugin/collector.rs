@@ -1,6 +1,6 @@
 //! Join a trusted preflight to the actual user request and its terminal event.
-//! Only retain correlation data. Never enqueue the tool input or reply text.
-use crate::store::{Evidence, Key};
+//! An opt-in user query can accompany a positive reply. Tool input and reply text stay out.
+use crate::store::{CapturedQuery, Evidence, Key};
 use core_contracts::AgentIdentity;
 use permission_contracts::{
     RuleFallbackRequest,
@@ -26,6 +26,7 @@ struct Binding {
     key: Key,
     // Native Ask or a cancelled fallback lookup can only produce negative evidence.
     epoch: Option<i64>,
+    query: Option<CapturedQuery>,
     workspace: Option<String>,
     agent: String,
     target: PathBuf,
@@ -132,16 +133,29 @@ impl Terminal {
             epoch: binding.epoch.unwrap_or_default(),
             session: self.id.0,
             id: self.id.1,
+            query: if approved { binding.query } else { None },
             approved,
         })
     }
 }
 
 impl Pending {
-    pub fn track(&mut self, request: &RuleFallbackRequest, key: Key, epoch: Option<i64>) {
+    pub fn track(
+        &mut self,
+        request: &RuleFallbackRequest,
+        key: Key,
+        epoch: Option<i64>,
+        query: Option<CapturedQuery>,
+    ) {
         self.calls.retain(|_, v| v.time.elapsed() < PREFLIGHT_TTL);
         self.early.retain(|_, (at, _)| at.elapsed() < PREFLIGHT_TTL);
+        let id = (request.session_id.clone(), request.call_id.clone());
+        // The approval event has no run id. On a reused preflight id we
+        // cannot determine which run supplied the intent.
+        let reused = self.calls.contains_key(&id);
+        let query = query.filter(|_| epoch.is_some() && !reused);
         if self.calls.len() >= LIMIT
+            && !reused
             && let Some(id) = self
                 .calls
                 .iter()
@@ -151,10 +165,11 @@ impl Pending {
             self.calls.remove(&id);
         }
         self.calls.insert(
-            (request.session_id.clone(), request.call_id.clone()),
+            id,
             Binding {
                 key,
                 epoch,
+                query,
                 workspace: request.workspace_id.clone(),
                 agent: request.agent_id.clone(),
                 target: request.target_path.clone(),

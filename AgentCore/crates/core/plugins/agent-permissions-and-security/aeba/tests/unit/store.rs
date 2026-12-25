@@ -15,6 +15,7 @@ impl Store {
             session: session.into(),
             id: id.into(),
             approved,
+            query: None,
             epoch: self.epoch(key)?,
         })
     }
@@ -162,6 +163,7 @@ fn revocation_epochs_are_per_target_and_old_approvals_cannot_back_a_replacement(
         session: "s".into(),
         id: "late".into(),
         approved: true,
+        query: None,
         epoch: store.epoch(&key())?,
     };
     let other = Key {
@@ -169,6 +171,7 @@ fn revocation_epochs_are_per_target_and_old_approvals_cannot_back_a_replacement(
         ..key()
     };
     let independent = Evidence {
+        query: None,
         epoch: store.epoch(&other)?,
         key: other,
         id: "other".into(),

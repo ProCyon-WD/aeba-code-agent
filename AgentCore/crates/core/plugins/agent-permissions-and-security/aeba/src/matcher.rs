@@ -21,7 +21,7 @@ pub(crate) fn eligible(request: &RuleFallbackRequest) -> bool {
         )
 }
 
-fn protected(name: &str) -> bool {
+pub(crate) fn protected(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.starts_with('.')
         || name.contains([':', '\\'])

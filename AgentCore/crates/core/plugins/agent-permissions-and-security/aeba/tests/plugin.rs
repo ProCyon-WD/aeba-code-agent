@@ -578,3 +578,112 @@ async fn rejection_after_lookup_timeout_revokes_without_waiting_for_storage() {
     );
     handle.dispose().await.unwrap();
 }
+
+#[tokio::test]
+async fn llm_evidence_only_retains_the_approved_calls_exact_run_input() {
+    use agent_runtime_contracts::{
+        execution_and_scheduling::{InputOrigin, Prompt},
+        services::execution_and_scheduling::events::{
+            LoopPromptArgs, LoopPromptOutput, LoopPromptWaterfall,
+        },
+    };
+
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path().canonicalize().unwrap();
+    manage(&root, "on").unwrap();
+    manage(&root, "learner llm").unwrap();
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let ctx = runtime.context();
+    let handle = ctx.plugin(AebaPlugin, root.join("aeba")).await.unwrap();
+    handle.ready().await.unwrap();
+    let mut edit = request(&root);
+    fs::write(&edit.target_path, "file body").unwrap();
+    let text = "请编辑 README.md";
+    for (run, prompt) in [("run", text), ("other", "do not attach this input")] {
+        let args = LoopPromptArgs {
+            session_id: edit.session_id.clone().into(),
+            run_id: run.into(),
+            submission_id: run.into(),
+            origin: InputOrigin::User,
+            prompt: Prompt::text(prompt),
+        };
+        ctx.waterfall::<LoopPromptWaterfall, _, _>(args, |args| async move {
+            Ok(LoopPromptOutput::Continue {
+                prompt: args.prompt,
+            })
+        })
+        .await
+        .unwrap();
+    }
+    let mut barrier = edit.clone();
+    barrier.is_recheck = true;
+    assert_eq!(check(&ctx, &edit).await, Vote::Abstain);
+    reply(&ctx, &edit, "approved", Some(PermissionReply::Once));
+
+    let mut missing = edit.clone();
+    missing.run_id = None;
+    missing.call_id = "missing-run".into();
+    assert_eq!(check(&ctx, &missing).await, Vote::Abstain);
+    reply(&ctx, &missing, "unbound", Some(PermissionReply::Once));
+    assert_eq!(check(&ctx, &barrier).await, Vote::Abstain);
+
+    let db = rusqlite::Connection::open(root.join("aeba/aeba.sqlite3")).unwrap();
+    let query = |request_id: &str| {
+        db.query_row(
+            "SELECT query FROM evidence WHERE request_id=?1",
+            [request_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(query("approved").as_deref(), Some(text));
+    assert_eq!(query("unbound"), None);
+    assert!(!manage(&root, "learn-status").unwrap().contains(text));
+
+    edit.call_id = "reject".into();
+    assert_eq!(check(&ctx, &edit).await, Vote::Abstain);
+    reply(&ctx, &edit, "rejected", Some(PermissionReply::Reject));
+    assert_eq!(check(&ctx, &barrier).await, Vote::Abstain);
+    assert_eq!(query("rejected"), None);
+    assert_eq!(query("approved"), None);
+    handle.dispose().await.unwrap();
+}
+
+#[tokio::test]
+async fn missing_model_service_keeps_automatic_learning_pending_and_approvals_live() {
+    use std::time::Duration;
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path().canonicalize().unwrap();
+    for command in ["on", "learner llm", "learn-interval 1", "auto-learn on"] {
+        manage(&root, command).unwrap();
+    }
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let ctx = runtime.context();
+    // Deliberately omit the model selector. The real worker should report
+    // the missing service and retain this approval without making a grant.
+    let handle = ctx.plugin(AebaPlugin, root.join("aeba")).await.unwrap();
+    handle.ready().await.unwrap();
+    let mut edit = request(&root);
+    fs::write(&edit.target_path, "file body").unwrap();
+    assert_eq!(check(&ctx, &edit).await, Vote::Abstain);
+    reply(&ctx, &edit, "approved", Some(PermissionReply::Once));
+    let status = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let status = manage(&root, "learn-status").unwrap();
+            if status.contains("last_error=model_selector") {
+                break status;
+            }
+        }
+    })
+    .await
+    .expect("automatic learner should notice the missing selector");
+    assert!(
+        status.contains("pending=1") && status.contains("failures=1"),
+        "{status}"
+    );
+    assert!(manage(&root, "review").unwrap().contains("暂无"));
+    edit.call_id = "after-failure".into();
+    assert_eq!(check(&ctx, &edit).await, Vote::Abstain);
+    handle.dispose().await.unwrap();
+}

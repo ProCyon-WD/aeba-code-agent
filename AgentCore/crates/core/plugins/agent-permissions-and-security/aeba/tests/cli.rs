@@ -67,3 +67,50 @@ fn exit_status_reflects_the_persisted_rule_transition() {
     run(dir, &["activate", "1"], 1);
     assert_eq!(state(), "revoked");
 }
+
+#[test]
+fn llm_cli_persists_the_request_and_never_approves_offline() {
+    let root = tempdir().unwrap();
+    let dir = root.path();
+    run(dir, &["learner", "unknown"], 2);
+    run(dir, &["learn-interval", "0"], 2);
+    run(dir, &["on"], 0);
+    run(dir, &["learner", "llm"], 0);
+    run(dir, &["learn-interval", "3"], 0);
+    let db = Connection::open(dir.join("aeba/aeba.sqlite3")).unwrap();
+    db.execute("INSERT INTO evidence(session,request_id,subject,workspace,operation,path,approved,pending,query)
+                VALUES('s','id','alice','/work','edit','/work/test.rs',1,1,'private input')",[]).unwrap();
+    run(dir, &["learn"], 0);
+    let report = || {
+        let output = Command::new(CLI)
+            .arg("--data-dir")
+            .arg(dir)
+            .arg("learn-status")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(!text.contains("private input"));
+        text
+    };
+    assert!(report().contains("learner=llm interval=3 pending=1 queued=1 running=false"));
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM rules", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    run(dir, &["learner", "local"], 0);
+    assert!(report().contains("learner=local interval=3 pending=1 queued=0"));
+    assert_eq!(
+        db.query_row("SELECT count(query) FROM evidence", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    run(dir, &["learn"], 0);
+    assert_eq!(
+        db.query_row("SELECT state FROM rules", [], |row| row.get::<_, String>(0))
+            .unwrap(),
+        "candidate"
+    );
+}

@@ -1,6 +1,7 @@
 //! Opt-in personal approval for the main agent's built-in Write and Edit tools.
 //! User replies provide evidence only. Activation is a separate local action.
 mod descriptor;
+mod learning;
 mod matcher;
 mod plugin;
 mod store;

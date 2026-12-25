@@ -1,6 +1,9 @@
-//! Trusted host entry. The service and both subscriptions retire with this fiber.
+//! Trusted host entry. The service, tasks and subscriptions retire with this fiber.
 mod collector;
 mod factory;
+mod model;
+mod query;
+mod worker;
 pub use factory::{Activation, Factory};
 
 use crate::{
@@ -14,6 +17,7 @@ use permission_contracts::{
     RuleFallbackError, RuleFallbackRequest,
     events::{PermissionRequestAsked, PermissionRequestResolved},
 };
+use query::Queries;
 use std::{
     convert::Infallible,
     io,
@@ -83,6 +87,7 @@ impl PermissionRuleFallback for Backend {
 fn check(
     dir: &Path,
     pending: &mut Pending,
+    queries: &Queries,
     request: &RuleFallbackRequest,
     reply: Option<&oneshot::Sender<Decision>>,
 ) -> Decision {
@@ -102,13 +107,20 @@ fn check(
         // The original caller may have fallen back to native approval while
         // waiting for the queue. Keep the trusted binding for rejection only.
         let Some(reply) = reply.filter(|r| !r.is_closed()) else {
-            pending.track(request, key, None);
+            pending.track(request, key, None, None);
             return Ok(RuleFallbackDecision::Abstain);
         };
         let epoch = db.epoch(&key).map_err(|_| RuleFallbackError)?;
         let grant = db.lookup(&key);
         let can_learn = grant.is_ok() && !reply.is_closed();
-        pending.track(request, key, can_learn.then_some(epoch));
+        // Bind context only to a possible new approval. Never look up a
+        // prompt for an existing grant, a recheck or rejection-only tracking.
+        let query = if can_learn && matches!(grant, Ok(None)) {
+            queries.get(request)
+        } else {
+            None
+        };
+        pending.track(request, key, can_learn.then_some(epoch), query);
         grant.map_err(|_| RuleFallbackError)?
     };
     Ok(if grant.is_some() {
@@ -151,6 +163,10 @@ impl Plugin for AebaPlugin {
     }
 
     async fn apply(&self, ctx: PluginRunContext, dir: &PathBuf) -> io::Result<()> {
+        let queries = Queries::default();
+        queries.subscribe(&ctx, dir)?;
+        worker::start(&ctx, dir)?;
+
         let (jobs, mut rx) = mpsc::channel(256);
         let suspended = Arc::new(AtomicBool::new(false));
         let backend = Arc::new(Backend {
@@ -194,10 +210,12 @@ impl Plugin for AebaPlugin {
                 };
                 let dir = dir.clone();
                 let flag = suspended.clone();
+                let queries = queries.clone();
                 let processed = tokio::task::spawn_blocking(move || {
                     match job {
                         Job::Check(request, reply) => {
-                            let decision = check(&dir, &mut pending, &request, reply.as_ref());
+                            let decision =
+                                check(&dir, &mut pending, &queries, &request, reply.as_ref());
                             if decision.is_err() {
                                 suspend(&flag, "check_storage");
                             }
