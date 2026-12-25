@@ -25,11 +25,11 @@ fn due(db: &Connection) -> Result<Option<i64>> {
     Ok(db.query_row(
         "SELECT CASE
           WHEN enabled=0 OR llm=0 OR lease_until>unixepoch() OR failures>=3 OR retry_at>unixepoch() THEN NULL
-          WHEN EXISTS(SELECT 1 FROM evidence WHERE pending=1 AND id<=requested) THEN requested
+          WHEN EXISTS(SELECT 1 FROM evidence WHERE pending=1 AND batch_cap>0 AND id<=requested) THEN requested
           WHEN auto_learn=1 AND (
-             (SELECT recorded_at FROM evidence WHERE pending=1 ORDER BY id LIMIT 1)<=unixepoch()-60
-             OR (SELECT count(*) FROM (SELECT 1 FROM evidence WHERE pending=1 LIMIT 1000))>=threshold)
-          THEN (SELECT max(id) FROM evidence WHERE pending=1)
+             (SELECT recorded_at FROM evidence WHERE pending=1 AND batch_cap>0 ORDER BY id LIMIT 1)<=unixepoch()-60
+             OR (SELECT count(*) FROM (SELECT 1 FROM evidence WHERE pending=1 AND batch_cap>0 LIMIT 1000))>=threshold)
+          THEN (SELECT max(id) FROM evidence WHERE pending=1 AND batch_cap>0)
          END FROM settings JOIN learner USING(id) WHERE id=1", [], |r| r.get(0))?)
 }
 
@@ -39,22 +39,52 @@ fn support(db: &Connection, key: &Key) -> Result<u32> {
         params![key.subject,key.workspace,key.operation,key.path], |r| r.get(0))?)
 }
 
+// Size the longest compact JSON verdict for each call, including escaping.
+// Use one UTF-8 byte per token as a conservative packing heuristic. A single
+// long quote can still fit a provider's tokenizer, so try it in isolation.
+const PACK_BYTES: usize = if learning::MAX_TEXT_BYTES < learning::MAX_OUTPUT_TOKENS as usize {
+    learning::MAX_TEXT_BYTES
+} else {
+    learning::MAX_OUTPUT_TOKENS as usize
+};
+
+fn echo_bytes(sample: &Sample) -> usize {
+    let duration = if sample.query.is_some() {
+        "ongoing"
+    } else {
+        "inferred"
+    };
+    serde_json::json!({"id":sample.id,"duration":duration,"quote":sample.query})
+        .to_string()
+        .len()
+}
+
 fn read_samples(tx: &Transaction<'_>, through: i64) -> Result<(Vec<Entry>, Vec<Sample>)> {
     let mut stmt = tx.prepare(
-        "SELECT subject,workspace,operation,path,id,query FROM evidence
-         WHERE pending=1 AND id<=?1 AND (subject,workspace)=(
-             SELECT subject,workspace FROM evidence WHERE pending=1 ORDER BY id LIMIT 1)
+        "SELECT subject,workspace,operation,path,id,query,batch_cap FROM evidence
+         WHERE pending=1 AND batch_cap>0 AND id<=?1 AND (subject,workspace)=(
+             SELECT subject,workspace FROM evidence WHERE pending=1 AND batch_cap>0 ORDER BY id LIMIT 1)
          ORDER BY id LIMIT 8",
     )?;
     let items = stmt
         .query_map([through], |r| {
             let key = settings::read_key(r)?;
-            Ok((Entry { id: r.get(4)?, key }, r.get::<_, Option<String>>(5)?))
+            Ok((
+                Entry { id: r.get(4)?, key },
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, usize>(6)?,
+            ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut rows = Vec::new();
     let mut samples = Vec::new();
-    for (entry, query) in items {
+    let mut bytes = 2; // []
+    let mut cap = 8;
+    for (entry, query, limit) in items {
+        cap = cap.min(limit);
+        if rows.len() >= cap {
+            break;
+        }
         let key = &entry.key;
         let relative = Path::new(&key.path)
             .strip_prefix(&key.workspace)
@@ -78,6 +108,10 @@ fn read_samples(tx: &Transaction<'_>, through: i64) -> Result<(Vec<Entry>, Vec<S
             tx.execute("UPDATE learner SET skipped=skipped+1 WHERE id=1", [])?;
             continue;
         }
+        bytes += usize::from(!rows.is_empty()) + echo_bytes(&sample);
+        if !rows.is_empty() && bytes > PACK_BYTES {
+            break;
+        }
         rows.push(entry);
         samples.push(sample);
     }
@@ -91,18 +125,25 @@ fn read_samples(tx: &Transaction<'_>, through: i64) -> Result<(Vec<Entry>, Vec<S
 impl Store {
     pub(crate) fn claim(&mut self) -> Result<Option<Batch>> {
         // Idle/disabled workers need no write lock, including on v1 stores.
-        if self
+        match self
             .db
             .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?
-            != 2
-            || due(&self.db)?.is_none()
         {
-            return Ok(None);
+            3 if due(&self.db)?.is_some() => {}
+            2 if self.db.query_row(
+                "SELECT enabled AND llm AND EXISTS(SELECT 1 FROM evidence WHERE pending=1)
+                 FROM settings JOIN learner USING(id) WHERE id=1",
+                [],
+                |r| r.get::<_, bool>(0),
+            )? => {}
+            _ => return Ok(None),
         }
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        settings::upgrade(&tx)?;
         let Some(through) = due(&tx)? else {
+            tx.commit()?;
             return Ok(None);
         };
         let (rows, samples) = read_samples(&tx, through)?;
@@ -119,6 +160,49 @@ impl Store {
             rows,
             samples,
         }))
+    }
+
+    // Check one consistent snapshot after model preparation. Cancellation
+    // advances the ticket even if the same settings are immediately restored.
+    // A manual request does not require auto_learn to be enabled.
+    pub(crate) fn may_dispatch(&self, batch: &Batch) -> Result<bool> {
+        let tx = self.db.unchecked_transaction()?;
+        if !tx.query_row(
+            "SELECT enabled AND llm AND ticket=?1 AND lease_until>unixepoch()
+             FROM settings JOIN learner USING(id) WHERE id=1",
+            [batch.ticket],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(false);
+        }
+        let mut valid = tx.prepare(
+            "SELECT EXISTS(SELECT 1 FROM evidence WHERE id=?1 AND approved=1 AND pending=1 AND batch_cap>0
+             AND (subject,workspace,operation,path)=(?2,?3,?4,?5) AND query IS ?6)")?;
+        for (entry, sample) in batch.rows.iter().zip(&batch.samples) {
+            let key = &entry.key;
+            if !valid.query_row(
+                params![
+                    entry.id,
+                    key.subject,
+                    key.workspace,
+                    key.operation,
+                    key.path,
+                    sample.query
+                ],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn release(&mut self, batch: &Batch) -> Result<()> {
+        self.db.execute(
+            "UPDATE learner SET lease_until=0 WHERE id=1 AND ticket=?1 AND lease_until>0",
+            [batch.ticket],
+        )?;
+        Ok(())
     }
 
     pub(crate) fn finish(
@@ -157,6 +241,18 @@ impl Store {
         )?;
         if current == 1 {
             match outcome {
+                Err("model_length") => {
+                    // Halve only the failed rows. Zero parks a singleton with
+                    // its evidence intact until the user explicitly retries.
+                    let cap = batch.rows.len() / 2;
+                    for row in &batch.rows {
+                        tx.execute(
+                            "UPDATE evidence SET batch_cap=min(batch_cap,?1) WHERE id=?2 AND pending=1",
+                            params![cap,row.id],
+                        )?;
+                    }
+                    tx.execute("UPDATE learner SET last_error='model_length',failures=0,retry_at=0 WHERE id=1",[])?;
+                }
                 Err(code) => {
                     tx.execute("UPDATE learner SET last_error=?1,failures=failures+1,
                         retry_at=CASE failures WHEN 0 THEN unixepoch()+30 WHEN 1 THEN unixepoch()+120 ELSE 0 END

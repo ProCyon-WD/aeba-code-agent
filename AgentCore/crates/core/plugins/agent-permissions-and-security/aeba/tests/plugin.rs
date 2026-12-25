@@ -50,6 +50,16 @@ fn reply_in(
     asked_workspace: Option<&str>,
     resolved_workspace: Option<&str>,
 ) {
+    let identity = ask_in(ctx, call, id, asked_workspace);
+    resolve_in(ctx, call, id, answer, resolved_workspace, identity);
+}
+
+fn ask_in(
+    ctx: &Context,
+    call: &RuleFallbackRequest,
+    id: &str,
+    asked_workspace: Option<&str>,
+) -> AgentIdentity {
     let identity = AgentIdentity {
         agent_id: call.agent_id.clone().into(),
         main_agent_id: call.agent_id.clone().into(),
@@ -80,6 +90,17 @@ fn reply_in(
     );
     event.workspace = asked_workspace.map(str::to_owned);
     ctx.emit::<PermissionRequestAsked>(event).unwrap();
+    identity
+}
+
+fn resolve_in(
+    ctx: &Context,
+    call: &RuleFallbackRequest,
+    id: &str,
+    answer: Option<PermissionReply>,
+    resolved_workspace: Option<&str>,
+    identity: AgentIdentity,
+) {
     let mut event = PermissionRequestResolved::envelope(
         format!("reply-{id}"),
         "2026-01-01T00:00:01Z".into(),
@@ -579,8 +600,7 @@ async fn rejection_after_lookup_timeout_revokes_without_waiting_for_storage() {
     handle.dispose().await.unwrap();
 }
 
-#[tokio::test]
-async fn llm_evidence_only_retains_the_approved_calls_exact_run_input() {
+async fn submit(ctx: &Context, session: &str, run: &str, submission: &str, text: &str) {
     use agent_runtime_contracts::{
         execution_and_scheduling::{InputOrigin, Prompt},
         services::execution_and_scheduling::events::{
@@ -588,6 +608,24 @@ async fn llm_evidence_only_retains_the_approved_calls_exact_run_input() {
         },
     };
 
+    let args = LoopPromptArgs {
+        session_id: session.into(),
+        run_id: run.into(),
+        submission_id: submission.into(),
+        origin: InputOrigin::User,
+        prompt: Prompt::text(text),
+    };
+    ctx.waterfall::<LoopPromptWaterfall, _, _>(args, |args| async move {
+        Ok(LoopPromptOutput::Continue {
+            prompt: args.prompt,
+        })
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn llm_evidence_only_retains_the_approved_calls_exact_run_input() {
     let data = tempfile::tempdir().unwrap();
     let root = data.path().canonicalize().unwrap();
     manage(&root, "on").unwrap();
@@ -600,20 +638,7 @@ async fn llm_evidence_only_retains_the_approved_calls_exact_run_input() {
     fs::write(&edit.target_path, "file body").unwrap();
     let text = "请编辑 README.md";
     for (run, prompt) in [("run", text), ("other", "do not attach this input")] {
-        let args = LoopPromptArgs {
-            session_id: edit.session_id.clone().into(),
-            run_id: run.into(),
-            submission_id: run.into(),
-            origin: InputOrigin::User,
-            prompt: Prompt::text(prompt),
-        };
-        ctx.waterfall::<LoopPromptWaterfall, _, _>(args, |args| async move {
-            Ok(LoopPromptOutput::Continue {
-                prompt: args.prompt,
-            })
-        })
-        .await
-        .unwrap();
+        submit(&ctx, &edit.session_id, run, run, prompt).await;
     }
     let mut barrier = edit.clone();
     barrier.is_recheck = true;
@@ -625,6 +650,20 @@ async fn llm_evidence_only_retains_the_approved_calls_exact_run_input() {
     missing.call_id = "missing-run".into();
     assert_eq!(check(&ctx, &missing).await, Vote::Abstain);
     reply(&ctx, &missing, "unbound", Some(PermissionReply::Once));
+
+    let mut wake = edit.clone();
+    wake.call_id = "task-wake".into();
+    wake.run_id = Some("wake".into());
+    submit(
+        &ctx,
+        &wake.session_id,
+        "wake",
+        &core_runtime_services::recovery::notification_id("internal-task"),
+        "Task summary and private output path",
+    )
+    .await;
+    assert_eq!(check(&ctx, &wake).await, Vote::Abstain);
+    reply(&ctx, &wake, "notified", Some(PermissionReply::Once));
     assert_eq!(check(&ctx, &barrier).await, Vote::Abstain);
 
     let db = rusqlite::Connection::open(root.join("aeba/aeba.sqlite3")).unwrap();
@@ -638,6 +677,7 @@ async fn llm_evidence_only_retains_the_approved_calls_exact_run_input() {
     };
     assert_eq!(query("approved").as_deref(), Some(text));
     assert_eq!(query("unbound"), None);
+    assert_eq!(query("notified"), None);
     assert!(!manage(&root, "learn-status").unwrap().contains(text));
 
     edit.call_id = "reject".into();
@@ -646,6 +686,104 @@ async fn llm_evidence_only_retains_the_approved_calls_exact_run_input() {
     assert_eq!(check(&ctx, &barrier).await, Vote::Abstain);
     assert_eq!(query("rejected"), None);
     assert_eq!(query("approved"), None);
+    handle.dispose().await.unwrap();
+}
+
+#[tokio::test]
+async fn steer_drops_uncommitted_context_but_preserves_approvals_and_other_sessions() {
+    use context_management_contracts::{
+        CancellationToken, QuerySource,
+        context::{
+            context_attachments::{
+                AttachmentCollectPayload, AttachmentCollectPhase, attachment_subtype,
+            },
+            service::context_attachments::AttachmentCollectEvent,
+        },
+        session::{AttachmentMessage, AttachmentMessageExt},
+    };
+
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path().canonicalize().unwrap();
+    manage(&root, "on").unwrap();
+    manage(&root, "learner llm").unwrap();
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let ctx = runtime.context();
+    let handle = ctx.plugin(AebaPlugin, root.join("aeba")).await.unwrap();
+    handle.ready().await.unwrap();
+    let preflight = request(&root);
+    fs::write(&preflight.target_path, "initial").unwrap();
+    submit(&ctx, "main", "run", "first", "old intent").await;
+    submit(&ctx, "other", "run", "second", "other intent").await;
+    let mut other = preflight.clone();
+    other.session_id = "other".into();
+    let mut asked = preflight.clone();
+    asked.call_id = "asked".into();
+    let mut delayed = preflight.clone();
+    delayed.call_id = "delayed".into();
+    for call in [&preflight, &asked, &delayed, &other] {
+        assert_eq!(check(&ctx, call).await, Vote::Abstain);
+    }
+    let identity = ask_in(&ctx, &asked, "asked", None);
+    let mut barrier = preflight.clone();
+    barrier.is_recheck = true;
+    assert_eq!(check(&ctx, &barrier).await, Vote::Abstain);
+
+    // A third request is already resolved but cannot commit its evidence.
+    let db = rusqlite::Connection::open(root.join("aeba/aeba.sqlite3")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    reply(&ctx, &delayed, "delayed", Some(PermissionReply::Once));
+    tokio::task::yield_now().await;
+    let payload = AttachmentCollectPayload {
+        session_id: preflight.session_id.clone().into(),
+        query_source: QuerySource("main".to_owned()),
+        model: core_contracts::ModelRef {
+            provider_id: None,
+            model_id: "test".into(),
+        },
+        messages: vec![],
+        cancellation: CancellationToken::new(),
+        phase: AttachmentCollectPhase::TurnStart {
+            turn_id: "next".into(),
+        },
+        attachments: vec![],
+    };
+    ctx.waterfall::<AttachmentCollectEvent, _, _>(payload, |_| async move {
+        Ok(vec![AttachmentMessage::text(
+            attachment_subtype::STEER,
+            "new intent".to_owned(),
+        )])
+    })
+    .await
+    .unwrap();
+    db.execute_batch("ROLLBACK").unwrap();
+
+    resolve_in(
+        &ctx,
+        &asked,
+        "asked",
+        Some(PermissionReply::Once),
+        None,
+        identity,
+    );
+    reply(&ctx, &preflight, "preflight", Some(PermissionReply::Once));
+    reply(&ctx, &other, "other", Some(PermissionReply::Once));
+    let mut after = preflight.clone();
+    after.call_id = "after".into();
+    assert_eq!(check(&ctx, &after).await, Vote::Abstain);
+    reply(&ctx, &after, "after", Some(PermissionReply::Once));
+    assert_eq!(check(&ctx, &barrier).await, Vote::Abstain);
+    let retained = |id: &str| {
+        db.query_row(
+            "SELECT query FROM evidence WHERE request_id=?1 AND approved=1 AND pending=1",
+            [id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .unwrap()
+    };
+    for id in ["preflight", "asked", "delayed", "after"] {
+        assert_eq!(retained(id), None, "{id}");
+    }
+    assert_eq!(retained("other").as_deref(), Some("other intent"));
     handle.dispose().await.unwrap();
 }
 

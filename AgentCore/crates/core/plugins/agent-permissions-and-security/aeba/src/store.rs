@@ -5,7 +5,12 @@ mod offline;
 mod settings;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
-use std::{fmt, fs, io, path::Path, time::Duration};
+use std::{
+    fmt, fs, io,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Key {
@@ -24,7 +29,16 @@ pub(crate) struct Store {
 #[derive(Clone)]
 pub(crate) struct CapturedQuery {
     pub generation: i64,
-    pub text: String,
+    pub text: Arc<Mutex<Option<String>>>,
+}
+
+impl CapturedQuery {
+    pub(crate) fn new(generation: i64, text: String) -> Self {
+        Self {
+            generation,
+            text: Arc::new(Mutex::new(Some(text))),
+        }
+    }
 }
 
 pub(crate) struct Evidence {
@@ -130,19 +144,19 @@ impl Store {
         db.busy_timeout(Duration::from_secs(2))?;
         db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")?;
         // Polling learn-status must not compete with evidence writers for
-        // BEGIN IMMEDIATE. Only initialization or a v1 migration needs it.
+        // BEGIN IMMEDIATE. Only initialization or a migration needs it.
         let version = db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
         match version {
-            2 => return Ok(Self { db }),
-            1 if !initialize => return Ok(Self { db }),
-            0 | 1 if initialize => {}
+            3 => return Ok(Self { db }),
+            1 | 2 if !initialize => return Ok(Self { db }),
+            0..=2 if initialize => {}
             _ => return Err(StoreError::Failure("不支持此 AEBA 数据库版本")),
         }
         // Another process may have completed the upgrade while we waited.
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         match tx.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? {
             0 => tx.execute_batch(SCHEMA)?,
-            1 | 2 => {}
+            1..=3 => {}
             _ => return Err(StoreError::Failure("不支持此 AEBA 数据库版本")),
         }
         settings::upgrade(&tx)?;
@@ -227,6 +241,7 @@ impl Store {
             return Ok(());
         }
         let scope = params![key.subject, key.workspace, key.operation, key.path];
+        let mut original = None;
         if !approved {
             settings::forget(&tx, key)?;
             tx.execute(
@@ -243,11 +258,16 @@ impl Store {
             if covered == 0 {
                 if settings::uses_llm(&tx)? {
                     if let Some(query) = &evidence.query {
-                        tx.execute(
+                        // Order a concurrent steer against this commit, even for
+                        // replies already copied into the collector's FIFO.
+                        original = query.text.lock().ok();
+                        if let Some(text) = original.as_deref().and_then(Option::as_deref) {
+                            tx.execute(
                             "UPDATE evidence SET query=?3 WHERE session=?1 AND request_id=?2 AND pending=1
                              AND (SELECT generation FROM learner WHERE id=1)=?4",
-                            params![session,request_id,query.text,query.generation],
+                            params![session,request_id,text,query.generation],
                         )?;
+                        }
                     }
                 } else if auto_learn {
                     learn(&tx, Some(key))?;
@@ -255,6 +275,7 @@ impl Store {
             }
         }
         tx.commit()?;
+        drop(original);
         Ok(())
     }
 
@@ -409,15 +430,24 @@ impl Store {
     }
 }
 
-// Rule IDs are AUTOINCREMENT and revoked rows are never reactivated or deleted.
-// The latest revoked ID is a durable, per-target generation, even across processes.
+// Preflight does not migrate an old database. The migration seeds the new
+// counters from exactly the value v1/v2 preflights would have observed.
 fn revocation_epoch(db: &Connection, key: &Key) -> Result<i64> {
-    Ok(db.query_row(
-        "SELECT coalesce(max(id),0) FROM rules WHERE state='revoked'
-         AND (subject,workspace,operation,path)=(?1,?2,?3,?4)",
-        params![key.subject, key.workspace, key.operation, key.path],
-        |row| row.get(0),
-    )?)
+    let sql = if db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? < 3 {
+        "SELECT max(id) FROM rules WHERE state='revoked'
+         AND (subject,workspace,operation,path)=(?1,?2,?3,?4)"
+    } else {
+        "SELECT epoch FROM approval_epochs WHERE (subject,workspace,operation,path)=(?1,?2,?3,?4)"
+    };
+    Ok(db
+        .query_row(
+            sql,
+            params![key.subject, key.workspace, key.operation, key.path],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+        .optional()?
+        .flatten()
+        .unwrap_or_default())
 }
 
 fn on_off(value: bool) -> &'static str {

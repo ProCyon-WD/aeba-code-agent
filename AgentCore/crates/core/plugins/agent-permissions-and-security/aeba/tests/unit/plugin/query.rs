@@ -105,28 +105,16 @@ async fn opt_in_and_exact_host_identity_required() {
     dispatch(&ctx, input("s", "two", "second"), None).await;
     dispatch(&ctx, input("other", "one", "other"), None).await;
     let mut req = request("s", "one");
-    assert_eq!(
-        queries.get(&req).as_ref().map(|q| q.text.as_str()),
-        Some("第一条")
-    );
+    let first_call = queries.get(&req).unwrap();
+    assert_eq!(first_call.text.lock().unwrap().as_deref(), Some("第一条"));
     req.run_id = None;
     assert!(queries.get(&req).is_none());
     dispatch(&ctx, first, None).await;
     assert!(queries.get(&request("s", "one")).is_none());
-    assert_eq!(
-        queries
-            .get(&request("s", "two"))
-            .as_ref()
-            .map(|q| q.text.as_str()),
-        Some("second")
-    );
-    assert_eq!(
-        queries
-            .get(&request("other", "one"))
-            .as_ref()
-            .map(|q| q.text.as_str()),
-        Some("other")
-    );
+    assert!(first_call.text.lock().unwrap().is_none());
+    let second_call = queries.get(&request("s", "two")).unwrap();
+    let other = queries.get(&request("other", "one")).unwrap();
+    assert_eq!(second_call.text.lock().unwrap().as_deref(), Some("second"));
 
     let payload = AttachmentCollectPayload {
         session_id: "s".into(),
@@ -144,22 +132,20 @@ async fn opt_in_and_exact_host_identity_required() {
     };
     let output = ctx
         .waterfall::<AttachmentCollectEvent, _, _>(payload, |_| async move {
-            Ok(vec![AttachmentMessage::text(
+            let mut notice = AttachmentMessage::text(
                 attachment_subtype::STEER,
-                "new input".to_owned(),
-            )])
+                "internal task summary".to_owned(),
+            );
+            notice.head.id.0 = core_runtime_services::recovery::notification_id("task");
+            Ok(vec![notice.with_is_mute(true)])
         })
         .await
         .unwrap();
     assert_eq!(output.len(), 1);
     assert!(queries.get(&request("s", "two")).is_none());
-    assert_eq!(
-        queries
-            .get(&request("other", "one"))
-            .as_ref()
-            .map(|q| q.text.as_str()),
-        Some("other")
-    );
+    assert!(second_call.text.lock().unwrap().is_none());
+    assert_eq!(other.text.lock().unwrap().as_deref(), Some("other"));
+    assert!(queries.get(&request("other", "one")).is_some());
     let event = AgentCompleted {
         identity: core_contracts::AgentIdentity {
             session_id: "other".into(),
@@ -192,6 +178,15 @@ async fn never_capture_rewrites_aborts_or_non_user_inputs() {
     let runtime = Runtime::new(tokio::runtime::Handle::current());
     let ctx = runtime.context();
     let queries = subscribe(&ctx, temp.path()).await;
+    let text =
+        "[task.notification] task t status=done\nsummary:\nFinished\noutput_file: /tmp/example";
+    let mut wake = input("s", "wake", text);
+    wake.submission_id = core_runtime_services::recovery::notification_id("task").into();
+    dispatch(&ctx, wake, None).await;
+    // A user can type exactly the same text. Do not classify it by content.
+    dispatch(&ctx, input("s", "typed", text), None).await;
+    let typed = queries.get(&request("s", "typed")).unwrap();
+    assert_eq!(typed.text.lock().unwrap().as_deref(), Some(text));
     let mut system = input("s", "sys", "private");
     system.origin = InputOrigin::System {
         plugin: "internal".into(),
@@ -212,9 +207,26 @@ async fn never_capture_rewrites_aborts_or_non_user_inputs() {
         }),
     )
     .await;
-    for run in ["sys", "abort", "rewrite"] {
+    for run in ["sys", "wake", "abort", "rewrite"] {
         assert!(queries.get(&request("s", run)).is_none());
     }
+}
+
+#[tokio::test]
+async fn a_committing_writer_only_delays_erasure_of_the_shared_text() {
+    let pending = CapturedQuery::new(1, "private".into());
+    let mut slot = Binding::Bound(pending.clone());
+    let clear = {
+        let _committing = pending.text.lock().unwrap();
+        let clear = slot
+            .invalidate()
+            .expect("defer erasure to a blocking thread");
+        assert!(matches!(slot, Binding::Unavailable));
+        assert!(!clear.is_finished());
+        clear
+    };
+    clear.await.unwrap();
+    assert!(pending.text.lock().unwrap().is_none());
 }
 
 #[test]

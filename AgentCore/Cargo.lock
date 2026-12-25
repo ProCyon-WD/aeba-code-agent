@@ -1245,6 +1245,7 @@ dependencies = [
  "cordis-plugin-sdk",
  "core-contracts",
  "core-plugin-catalog",
+ "core-runtime-services",
  "model-access-contracts",
  "model-selection-contracts",
  "permission-contracts",

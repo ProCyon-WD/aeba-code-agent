@@ -12,6 +12,7 @@ use context_management_contracts::context::{
     service::context_attachments::AttachmentCollectEvent,
 };
 use cordis_plugin_sdk::{Listener, ListenerOptions, PluginRunContext};
+use core_runtime_services::recovery::is_notification;
 use permission_contracts::RuleFallbackRequest;
 use std::{
     collections::HashMap,
@@ -30,6 +31,24 @@ enum Binding {
     Unavailable,
 }
 
+impl Binding {
+    // Preflight, Asked and queued replies share this same revocable text.
+    // Never wait for a committing SQLite writer on the async thread or while
+    // holding the run map. Uncontended invalidations are synchronous.
+    fn invalidate(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        let Self::Bound(query) = std::mem::replace(self, Self::Unavailable) else {
+            return None;
+        };
+        if let Ok(mut text) = query.text.try_lock() {
+            *text = None;
+            return None;
+        }
+        Some(tokio::task::spawn_blocking(move || {
+            *query.text.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }))
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Queries(Arc<Mutex<HashMap<Run, Binding>>>);
 
@@ -43,10 +62,14 @@ impl Queries {
                 let dir = dir.clone();
                 Box::pin(async move {
                     let run = (args.session_id.to_string(), args.run_id.to_string());
-                    if !queries.begin(&run) || !matches!(args.origin, InputOrigin::User) {
-                        return next.run(args).await;
-                    }
-                    if !plain_text(&args.prompt) {
+                    // The runtime also wakes idle sessions with User-origin
+                    // task notices. Identify these from the host submission,
+                    // never from the prompt's wording.
+                    if !queries.begin(&run).await
+                        || !matches!(args.origin, InputOrigin::User)
+                        || is_notification(args.submission_id.as_str())
+                        || !plain_text(&args.prompt)
+                    {
                         return next.run(args).await;
                     }
                     let enabled =
@@ -61,13 +84,7 @@ impl Queries {
                     if let Ok(LoopPromptOutput::Continue { prompt }) = &output
                         && *prompt == original
                     {
-                        queries.bind(
-                            &run,
-                            CapturedQuery {
-                                generation,
-                                text: original.text,
-                            },
-                        );
+                        queries.bind(&run, CapturedQuery::new(generation, original.text));
                     }
                     output
                 })
@@ -94,13 +111,8 @@ impl Queries {
                         && items
                             .iter()
                             .any(|item| item.subtype == attachment_subtype::STEER)
-                        && let Ok(mut runs) = steered.0.lock()
                     {
-                        for ((id, _), slot) in runs.iter_mut() {
-                            if id == session.as_str() {
-                                *slot = Binding::Unavailable;
-                            }
-                        }
+                        steered.invalidate_session(session.as_str()).await;
                     }
                     output
                 })
@@ -124,21 +136,43 @@ impl Queries {
         Ok(())
     }
 
+    async fn invalidate_session(&self, session: &str) {
+        let mut writers = Vec::new();
+        if let Ok(mut runs) = self.0.lock() {
+            for ((id, _), slot) in runs.iter_mut() {
+                if id == session
+                    && let Some(writer) = slot.invalidate()
+                {
+                    writers.push(writer);
+                }
+            }
+        }
+        for writer in writers {
+            let _ = writer.await;
+        }
+    }
+
     // Reserve before awaiting listeners. A second submission invalidates both
     // the existing association and any in-flight attempt to publish one.
-    fn begin(&self, run: &Run) -> bool {
-        let Ok(mut runs) = self.0.lock() else {
-            return false;
+    async fn begin(&self, run: &Run) -> bool {
+        let writer = {
+            let Ok(mut runs) = self.0.lock() else {
+                return false;
+            };
+            if let Some(previous) = runs.get_mut(run) {
+                previous.invalidate()
+            } else {
+                if runs.len() >= MAX_RUNS || run.0.trim().is_empty() || run.1.trim().is_empty() {
+                    return false;
+                }
+                runs.insert(run.clone(), Binding::Pending);
+                return true;
+            }
         };
-        if let Some(previous) = runs.get_mut(run) {
-            *previous = Binding::Unavailable;
-            return false;
+        if let Some(writer) = writer {
+            let _ = writer.await;
         }
-        if runs.len() >= MAX_RUNS || run.0.trim().is_empty() || run.1.trim().is_empty() {
-            return false;
-        }
-        runs.insert(run.clone(), Binding::Pending);
-        true
+        false
     }
 
     fn bind(&self, run: &Run, text: CapturedQuery) {

@@ -82,6 +82,82 @@ fn quotes_must_be_verbatim_and_bind_the_exact_target() {
 }
 
 #[test]
+fn path_words_and_prose_are_checked_separately() {
+    for (path, query) in [
+        ("src/session.rs", "Always allow editing src/session.rs"),
+        ("docs/会话.md", "今后允许编辑 docs/会话.md"),
+        ("guide.md", "Always allow editing guide.md. Thank you."),
+        ("会话.md", "以后允许编辑“会话.md”。"),
+        ("guide.md", "以后请编辑 guide.md。谢谢。"),
+        (
+            "once.md",
+            "Edit `once.md` freely. Always permit edits of once.md.",
+        ),
+        ("éguide.md", "Always edit éguide.md."),
+    ] {
+        let sample = Sample {
+            path: path.into(),
+            ..approval(1, 2, Some(query))
+        };
+        let batch = [sample];
+        assert_eq!(
+            parse(&batch, &ongoing(1, query)).unwrap()[&1],
+            "explicit",
+            "{query}"
+        );
+        assert_eq!(parse(&batch, INFERRED).unwrap()[&1], "inferred", "{query}");
+    }
+}
+
+#[test]
+fn a_path_with_a_restriction_word_never_erases_a_separate_limit() {
+    for (path, query) in [
+        (
+            "src/session.rs",
+            "Edit src/session.rs only for this session.",
+        ),
+        ("docs/会话.md", "仅限本次，编辑 docs/会话.md"),
+        ("docs/会话.md", "编辑 docs/会话.md，仅限本会话。"),
+        ("once.md", "Just this once, edit once.md"),
+        ("session", "Edit `session` only for this session"),
+        ("src/session.rs", "Only for this session"),
+    ] {
+        let batch = [Sample {
+            path: path.into(),
+            ..approval(1, 2, Some(query))
+        }];
+        assert_eq!(parse(&batch, INFERRED), Some(BTreeMap::new()), "{query}");
+        if query.contains(path) {
+            assert_eq!(
+                parse(&batch, &ongoing(1, query)),
+                Some(BTreeMap::new()),
+                "{query}"
+            );
+        }
+    }
+}
+
+#[test]
+fn non_ascii_neighbors_are_not_delimiters_for_an_explicit_target() {
+    for other in [
+        "éguide.md",
+        "文guide.md",
+        "e\u{301}guide.md",
+        "guide.mdé",
+        "guide.md.旧",
+        "guide.md.bak",
+        "其他/guide.md",
+    ] {
+        let query = format!("Always edit {other}");
+        let batch = [Sample {
+            path: "guide.md".into(),
+            ..approval(1, 1, Some(&query))
+        }];
+        assert!(parse(&batch, &ongoing(1, &query)).is_none(), "{query}");
+    }
+}
+
+#[test]
 fn local_restrictions_survive_a_model_that_recommends_everything() {
     for query in [
         "仅此一次，编辑 docs/guide.md",
@@ -124,7 +200,10 @@ fn rejects_invalid_responses_atomically() {
     ] {
         assert!(parse(&samples, raw).is_none(), "{raw}");
     }
-    assert!(parse(&samples, &format!("[]{}", " ".repeat(65536))).is_none());
+    let mut limit = format!("[]{}", " ".repeat(MAX_TEXT_BYTES - 2));
+    assert_eq!(parse(&samples, &limit), Some(BTreeMap::new()));
+    limit.push(' ');
+    assert!(parse(&samples, &limit).is_none());
 }
 
 #[test]

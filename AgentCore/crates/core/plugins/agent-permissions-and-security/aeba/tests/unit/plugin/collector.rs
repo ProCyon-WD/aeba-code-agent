@@ -52,10 +52,7 @@ fn track_with_epoch(state: &mut Pending, call: &str, epoch: Option<i64>) {
         &request,
         key(),
         epoch,
-        Some(CapturedQuery {
-            generation: 1,
-            text: "user query".into(),
-        }),
+        Some(CapturedQuery::new(1, "user query".into())),
     );
 }
 
@@ -236,7 +233,14 @@ fn only_a_learning_preflight_can_credit_an_approval_in_either_order() {
         assert!(approval.approved);
         assert_eq!(approval.epoch, 7);
         assert_eq!(
-            approval.query.as_ref().map(|q| q.text.as_str()),
+            approval
+                .query
+                .as_ref()
+                .unwrap()
+                .text
+                .lock()
+                .unwrap()
+                .as_deref(),
             Some("user query")
         );
         assert_eq!(approval.key, key());

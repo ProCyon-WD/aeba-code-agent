@@ -194,7 +194,8 @@ fn revocation_epochs_are_per_target_and_old_approvals_cannot_back_a_replacement(
         ..stale
     })?;
     assert_eq!(admin.peek(&key())?, None);
-    assert_eq!(admin.epoch(&key())?, 3);
+    // Only this key's revoke and rejection advance its counter.
+    assert_eq!(admin.epoch(&key())?, 2);
     assert!(admin.command("review")?.contains("2 candidate"));
     Ok(())
 }

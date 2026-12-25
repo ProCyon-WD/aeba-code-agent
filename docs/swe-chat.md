@@ -2,7 +2,7 @@
 
 先回答一个具体问题。**如果用户已经审阅并激活了过去的编辑授权，接下来的编辑中，CodeAgent 还会打断用户多少次？** 下面提供两段可以从本文直接提取的代码，默认用 `learner local` 跑无模型对照，无需重做 SWE-chat 里的开发任务。**这组对照无法测量 LLM 离线学习的质量和成本。** 开启模型学习后会产生额外 Token，适配见第 6 节。
 
-适用分支为 `feat/aeba-approval`，接口按 [2406724](https://github.com/ProCyon-WD/aeba-code-agent/commit/24067244a2a796b112d82e9a552124e918741e88) 编写。建议在干净的该分支检出目录操作。Python 提取与结果汇总代码已用合成数据校验。Rust 示例按当前仓库接口编写并检查了语法，尚未实际编译。本文没有 SWE-chat 实验结果。
+适用分支为 `feat/aeba-approval`。建议在干净的该分支检出目录操作，使用同一提交的指南和源码。第 4 节提供无需下载数据集的合成自检。本文没有 SWE-chat 实验结果。
 
 | 要回答的问题 | 从哪里开始 | 实际测到什么 |
 | --- | --- | --- |
@@ -101,10 +101,17 @@ cargo test --locked -p codeagent-plugin-permission-approval \
 
 复用 [集成测试](../AgentCore/crates/core/plugins/agent-permissions-and-security/permission-approval/tests/tool_permission_approval_chain.rs) 中的辅助函数和 [Chain](../AgentCore/crates/core/plugins/agent-permissions-and-security/permission-approval/tests/support/tool_chain.rs)。现有 `learn_candidate` 写死了 `notes.txt`，所以附录自行等待证据落库、调用 `learn` 并遍历 `review`。不直接写 SQLite。代码依赖当前 `stats` 和 `review` 的文本格式，升级分支后要重新核对。
 
+**如果追加过旧版附录 B**，先用第 2 节的 Rust 提取命令更新 `$LAB/replay.rs`。在构建副本的 `$TEST` 中只删除旧的 `swechat_edit` 函数及其紧邻的 `#[tokio::test]` 属性，再执行下方命令。也可用新的 `LAB` 重建副本。旧版仅凭函数名跳过追加，更新 Markdown 后仍会运行旧代码。下方的 `cmp` 若报告差异，请核对提取文件和已追加的测试。
+
 ```bash
 cd "$CORE"
 TEST=crates/core/plugins/agent-permissions-and-security/permission-approval/tests/tool_permission_approval_chain.rs
-if ! grep -q '^async fn swechat_edit()' "$TEST"; then
+test -s "$LAB/replay.rs"
+awk '/^```rust$/{p=1;next} /^```$/{p=0} p' "$DOC" | cmp - "$LAB/replay.rs"
+if grep -q '^async fn swechat_edit()' "$TEST"; then
+  # 已追加时核对整个测试，防止沿用旧版。
+  tail -n "$(awk 'END {print NR}' "$LAB/replay.rs")" "$TEST" | cmp - "$LAB/replay.rs"
+else
   printf '\n' >> "$TEST"
   cat "$LAB/replay.rs" >> "$TEST"
 fi
@@ -124,7 +131,7 @@ cargo test --locked -p codeagent-plugin-permission-approval \
 
 ## 4. 怎么跑和怎么看结果
 
-以下函数在同一个 Bash 终端里定义一次。参数依次是样本文件、测试模式、激活门槛和日志文件名。每组必须有且只有一对结果，任一执行或配对失败都会中断。
+以下函数在同一个 Bash 终端里定义一次。参数依次是样本文件、测试模式、激活门槛和日志文件名。第五个参数 `smoke` 仅用于下方合成自检。每组必须有且只有一对结果，任一执行或配对失败都会中断。
 
 ```bash
 run_swechat() {
@@ -133,9 +140,9 @@ run_swechat() {
   (cd "$CORE" && cargo test --locked -p codeagent-plugin-permission-approval \
      --test tool_permission_approval_chain -- swechat_edit --exact --nocapture --test-threads=1) \
      2>&1 | tee "$log"
-  python - "$CASES" "$log" "$EVAL_MODE" "$MIN_SUPPORT" <<'PY'
+  python - "$CASES" "$log" "$EVAL_MODE" "$MIN_SUPPORT" "${5:-}" <<'PY'
 import json, sys
-path, log, mode, k = sys.argv[1:]
+path, log, mode, k, check = sys.argv[1:]
 cases = json.load(open(path))
 arms = {False:{}, True:{}}
 for line in open(log):
@@ -152,6 +159,14 @@ for side in arms.values():
 def total(on, col):
     return sum(r[col] for r in arms[on].values())
 E, T = total(False,"E"), total(False,"T")
+if check == "smoke":
+    assert len(cases) == 1 and (E, T) == (2, 2) and k in ("0", "2")
+    for on in arms:
+        active = int(on and k == "2")
+        asks = 2 - active
+        expected = (active, asks, 2 * asks if mode == "auto" else 0)
+        actual = tuple(total(on, col) for col in ("activated", "asks", "classifier_calls"))
+        assert actual == expected, (path, mode, k, on, actual, expected)
 print("groups",len(cases),"E",E,"T",T,"activated",total(True,"activated"))
 for col in ("asks","classifier_calls"):
     a,b = total(False,col),total(True,col)
@@ -161,13 +176,28 @@ PY
 }
 ```
 
-**先用 4 次编辑自检。** 前两次编辑 A，留出段依次编辑 A、B。若 `k=2`，只应激活 A。预期 `E=2`、`T=2`，default 的询问数从 2 降到 1。`k=0` 时两组都应询问 2 次。这里的数字只用于检查接线，不能作为 SWE-chat 的结果。
+**先用两组合成样本自检。** 每组历史都编辑两次 A。单会话留出段编辑 A、B，跨会话样例在下一会话编辑 B、A。这里直接给出第 5 节按仓库根目录归一化后的编号，检查两类输入的回放与配对。自检不涉及原始路径提取或真实的会话切换。
 
 ```bash
-printf '%s\n' '[[2,[0,0,0,1],2]]' > "$LAB/smoke.json"
-run_swechat smoke.json default 0 smoke-control
-run_swechat smoke.json default 2 smoke-active
+printf '%s\n' '[[2,[0,0,0,1],2]]' > "$LAB/smoke-within.json"
+printf '%s\n' '[[2,[0,0,1,0],2]]' > "$LAB/smoke-cross.json"
+for split in within cross; do
+  for mode in default auto; do
+    for k in 0 2; do
+      run_swechat "smoke-$split.json" "$mode" "$k" "smoke-$split-$mode-$k" smoke
+    done
+  done
+done
 ```
+
+两种输入都应得到 `E=2`、`T=2`，仅在 AEBA 开启且 `k=2` 时激活 A。下表列出自检断言的预期计数，顺序为 AEBA 关闭 / 开启。数字仅用于验证夹具。
+
+| 模式 | k | Edit 询问数 | Edit 分类次数 |
+| --- | --- | --- | --- |
+| default | 0 | 2 / 2 | 0 / 0 |
+| default | 2 | 2 / 1 | 0 / 0 |
+| auto | 0 | 2 / 2 | 4 / 4 |
+| auto | 2 | 2 / 1 | 4 / 2 |
 
 **再跑同一批 10 组。** 先固定 `k=2` 作为主结果，`k=0` 检查是否存在额外干预，`k=1,3` 看敏感性。不要根据留出表现重新挑门槛。要扩量，可用 `python prepare.py --limit 100 --out cases100.json` 在 `$LAB` 重新生成样本，然后替换下面的文件名。
 
@@ -178,7 +208,7 @@ done
 run_swechat cases.json auto 2 within-auto-2
 ```
 
-**auto 在这里是受控对照。** 使用固定返回 Ask 的计数分类器，未接入真实 LLM。真实运行时可能在回复后的复核中再次分类，因此要分别统计请求数与分类器总进入次数。default 里分类器调用通常为零。两组初次匹配的命中数也不等于最终省下的询问数。
+**auto 在这里是受控对照。** 仅在合成工作区，`CountAsk` 对准备性 Read 返回 Allow，只对 Edit 计数并返回 Ask，未接入真实 LLM。回复后的复核可能再次分类，所以询问数和分类次数分别统计。default 里分类器调用通常为零。两组初次匹配的命中数也不等于最终省下的询问数。
 
 | 输出 | 统计口径 |
 | --- | --- |
@@ -236,7 +266,7 @@ run_swechat cross.json auto 2 cross-auto-2
 1. 在回放宿主挂载真实 `ModelSelector` 和 `LlmRuntimeService`，保持审批模式和审批标签与对照一致。只使用计数分类器的环境无法执行学习推理。先用本地模拟服务跑通请求及统计，再接有预算限制的模型。
 2. 在历史段开始前通过 `manage` 依次执行 `on`、`learner llm`、`learn-interval 10`、`auto-learn on`。这里的 10 指待学习的批准条数。自动调度有 60 秒保底，快速离线回放应记录实际批次和批量，避免把现实时间和轨迹时间混为一谈。
 3. 需要测用户意图时，要让脱敏后的用户原文经真实 prompt 入口进入同一次 session 和 run，确保文中的相对路径与映射后的目标一致。保留授权条件。附录直接调用工具的方式没有这段上下文，只能测重复批准推断。原始工具执行成功不等于用户明确批准。
-4. 在切分处等历史审批全部落库，执行 `learn` 补齐尾批。轮询 `learn-status` 至 `pending=0 queued=0 running=false` 并检查错误，设置超时并记录失败组。再关闭自动学习，审阅并按同一实验策略激活候选，冻结规则后回放留出段。按会话或用户与工作区组合隔离目录，禁止使用留出段证据训练。
+4. 在切分处等历史审批全部落库，执行 `learn` 补齐尾批。设置超时并轮询 `learn-status`。若 `blocked>0`，说明超限样本已隔离待处理，仍计入 `pending`。即使队列为空，也要记录该组为学习未完成，处理后手动执行 `learn` 重试。确认 `pending=0`、`queued=0`、`running=false`、`blocked=0` 并检查错误后，才关闭自动学习，审阅并按同一实验策略激活候选，冻结规则后回放留出段。按会话或用户与工作区组合隔离目录，禁止使用留出段证据训练。
 5. 分别记录 `source=explicit` 和 `source=inferred` 候选数、激活数、后续命中与误放。取 `learn-status` 的 `input_tokens` 和 `output_tokens` 前后差值之和作为学习用量，缓存输入不重复相加。按 `unreported` 差值标出用量不完整的组，超时和重试另列，必要时对照提供方账单。只有实际调用审批模型的实验才能报告真实审批 Token 节省。
 
 ### 常见问题
@@ -247,6 +277,7 @@ run_swechat cross.json auto 2 cross-auto-2
 | 输出组数为 0 | 核对 `agents`、`Edit` 大小写、`file_path` 和 `tool_call_id`。跨会话时检查根目录、作者和时间是否齐全 |
 | Cargo 要求 GitCode SSH 或找不到 SDK | 确认在 `$CORE` 构建副本里运行，已生成本地锁和 SDK |
 | 编译通过却显示 0 tests | 检查追加位置、精确测试名和执行目录。汇总脚本会拒绝缺失的配对 |
+| auto 报 `Read stopped and waited for a reply` | 按第 3 节替换旧版夹具。留出段会先执行 Read，旧分类器对它返回 Ask，回放循环只处理 Edit 的询问 |
 | `training evidence missing`、`k=0` 也出现差异或重复率高而少问次数低 | 检查数据目录权限、Once 回执、候选与激活数、原生规则优先级及 `aeba_suspended`。扩展判断超过 250 ms 会回退到原生审批。降低并发复现并保留异常记录 |
 
 ## 附录 A · 提取和切分代码
@@ -390,7 +421,11 @@ async fn swechat_edit() {
 
     struct CountAsk(AtomicUsize);
     impl AutoClassifier for CountAsk {
-        fn classify<'a>(&'a self, _: &'a Evaluation) -> PermissionFuture<'a, AutoClassify> {
+        fn classify<'a>(&'a self, eval: &'a Evaluation) -> PermissionFuture<'a, AutoClassify> {
+            if eval.request.tool_name == "Read" {
+                return Box::pin(async { Ok(AutoClassify::Allow) });
+            }
+            assert_eq!(eval.request.tool_name, "Edit");
             self.0.fetch_add(1, Ordering::Relaxed);
             Box::pin(async { Ok(AutoClassify::Ask) })
         }

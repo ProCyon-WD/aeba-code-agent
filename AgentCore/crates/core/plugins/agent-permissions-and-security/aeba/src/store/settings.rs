@@ -4,7 +4,8 @@ use rusqlite::{Connection, Row, Transaction, TransactionBehavior, params};
 use std::path::Path;
 
 pub(super) fn upgrade(tx: &Transaction<'_>) -> Result<()> {
-    if tx.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? == 1 {
+    let version = tx.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?;
+    if version == 1 {
         tx.execute_batch(
             "ALTER TABLE evidence ADD COLUMN query TEXT;
              ALTER TABLE evidence ADD COLUMN support INTEGER NOT NULL DEFAULT 0 CHECK(support IN (0,1));
@@ -37,6 +38,20 @@ pub(super) fn upgrade(tx: &Transaction<'_>) -> Result<()> {
              PRAGMA user_version=2;",
         )?;
     }
+    if version <= 2 {
+        tx.execute_batch(
+            "CREATE TABLE approval_epochs(
+                 subject TEXT NOT NULL, workspace TEXT NOT NULL, operation TEXT NOT NULL, path TEXT NOT NULL,
+                 epoch INTEGER NOT NULL CHECK(epoch>0),
+                 PRIMARY KEY(subject,workspace,operation,path)
+             ) WITHOUT ROWID, STRICT;
+             INSERT INTO approval_epochs SELECT subject,workspace,operation,path,max(id)
+                 FROM rules WHERE state='revoked' GROUP BY subject,workspace,operation,path;
+             ALTER TABLE evidence ADD COLUMN batch_cap INTEGER NOT NULL DEFAULT 8 CHECK(batch_cap BETWEEN 0 AND 8);
+             CREATE INDEX ready_by_id ON evidence(id) WHERE pending=1 AND batch_cap>0;
+             PRAGMA user_version=3;",
+        )?;
+    }
     Ok(())
 }
 
@@ -50,6 +65,13 @@ pub(super) fn read_key(row: &Row<'_>) -> rusqlite::Result<Key> {
 }
 
 pub(super) fn forget(tx: &Transaction<'_>, key: &Key) -> Result<()> {
+    // Called once per effective rejection or manual revocation, even when
+    // there has never been a candidate for this target.
+    tx.execute(
+        "INSERT INTO approval_epochs VALUES(?1,?2,?3,?4,1)
+         ON CONFLICT(subject,workspace,operation,path) DO UPDATE SET epoch=epoch+1",
+        params![key.subject, key.workspace, key.operation, key.path],
+    )?;
     tx.execute(
         "UPDATE evidence SET pending=0,support=0,query=NULL
          WHERE (pending=1 OR support=1) AND (subject,workspace,operation,path)=(?1,?2,?3,?4)",
@@ -72,6 +94,11 @@ pub(super) fn schedule(tx: &Transaction<'_>) -> Result<String> {
     let Some(tail) = tail else {
         return Ok("暂无待学习的审批记录。".into());
     };
+    // Only an explicit manual pass retries isolated singletons.
+    tx.execute(
+        "UPDATE evidence SET batch_cap=1 WHERE pending=1 AND batch_cap=0",
+        [],
+    )?;
     tx.execute(
         "UPDATE learner SET requested=?1,failures=0,retry_at=0,last_error='none' WHERE id=1",
         [tail],
@@ -162,19 +189,20 @@ impl Store {
         Ok(self.db.query_row(
             "SELECT llm,threshold,
                     (SELECT count(*) FROM evidence WHERE pending=1),
-                    (SELECT count(*) FROM evidence WHERE pending=1 AND id<=learner.requested),
+                    (SELECT count(*) FROM evidence WHERE pending=1 AND batch_cap>0 AND id<=learner.requested),
                     lease_until>unixepoch(),failures,retry_at,last_error,calls,
-                    input_tokens,output_tokens,cached_input_tokens,cost_micros,skipped,unreported
+                    input_tokens,output_tokens,cached_input_tokens,cost_micros,skipped,unreported,
+                    (SELECT count(*) FROM evidence WHERE pending=1 AND batch_cap=0)
              FROM learner WHERE id=1",
             [],
             |row| {
                 let learner = if row.get::<_, bool>(0)? { "llm" } else { "local" };
                 let value = |i| row.get::<usize, i64>(i);
                 Ok(format!(
-                    "learner={learner} interval={} pending={} queued={} running={} failures={} retry_at={} last_error={} calls={} input_tokens={} output_tokens={} cached_input_tokens={} cost_micros={} skipped={} unreported={}",
+                    "learner={learner} interval={} pending={} queued={} running={} failures={} retry_at={} last_error={} calls={} input_tokens={} output_tokens={} cached_input_tokens={} cost_micros={} skipped={} unreported={} blocked={}",
                     value(1)?, value(2)?, value(3)?, row.get::<_, bool>(4)?, value(5)?,
                     value(6)?, row.get::<_, String>(7)?, value(8)?, value(9)?, value(10)?,
-                    value(11)?, value(12)?, value(13)?, value(14)?
+                    value(11)?, value(12)?, value(13)?, value(14)?, value(15)?
                 ))
             },
         )?)

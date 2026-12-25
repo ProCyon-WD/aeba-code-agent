@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     learning::SYSTEM,
-    store::{Key, Store},
+    store::{CapturedQuery, Evidence, Key, Store},
 };
 use codeagent_plugin_cac_llm::{
     CatalogConfig, CatalogPlugin, LlmRuntimePlugin, ProviderRegistration,
@@ -11,13 +11,16 @@ use cordis_plugin_sdk::{InjectSpec, Runtime};
 use core_contracts::{ModelRef, ModelRouteScope};
 use model_access_contracts::{ModelSelectionError, SessionModelChoice};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
 };
 
-struct Selector;
+struct Selector(Arc<dyn Fn() + Send + Sync>);
 
 impl ModelSelectionBackend for Selector {
     fn current(
@@ -53,6 +56,7 @@ impl ModelSelectionBackend for Selector {
     ) -> Result<ModelRef, ModelSelectionError> {
         assert_eq!(role, ModelRole::Small);
         assert_eq!(session_id, None);
+        (self.0)();
         Ok(ModelRef {
             provider_id: Some("local".into()),
             model_id: "small".into(),
@@ -87,12 +91,16 @@ impl ModelSelectionBackend for Selector {
     }
 }
 
-async fn mount_selector(context: &Context) {
+async fn mount_selector(context: &Context, on_resolve: impl Fn() + Send + Sync + 'static) {
+    let on_resolve = Arc::new(on_resolve);
     context
-        .inject("test-aeba-selector", InjectSpec::none(), |run| async move {
-            run.provide(Arc::new(ModelSelector::new(Selector)))
-                .map(|_| ())
-                .map_err(std::io::Error::other)
+        .inject("test-aeba-selector", InjectSpec::none(), move |run| {
+            let hook = on_resolve.clone();
+            async move {
+                run.provide(Arc::new(ModelSelector::new(Selector(hook))))
+                    .map(|_| ())
+                    .map_err(std::io::Error::other)
+            }
         })
         .await
         .unwrap();
@@ -128,20 +136,7 @@ async fn serve(listener: &TcpListener, finish: &str, content: &str) -> Value {
     serde_json::from_slice(&payload).unwrap()
 }
 
-#[tokio::test]
-async fn learning_reacquires_services_and_preserves_usage_through_real_runtime() {
-    let runtime = Runtime::new(tokio::runtime::Handle::current());
-    let ctx = runtime.context();
-    assert_eq!(
-        complete(&ctx, "sys", "data").await,
-        Err(("model_selector", None))
-    );
-    mount_selector(&ctx).await;
-    assert_eq!(
-        complete(&ctx, "sys", "data").await,
-        Err(("model_runtime", None))
-    );
-
+async fn mount_runtime(ctx: &Context) -> TcpListener {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let config = CatalogConfig {
@@ -166,17 +161,126 @@ async fn learning_reacquires_services_and_preserves_usage_through_real_runtime()
     ctx.plugin(CatalogPlugin::default(), config).await.unwrap();
     ctx.plugin(LlmRuntimePlugin, ()).await.unwrap();
 
-    let key = Key {
+    listener
+}
+
+fn target() -> Key {
+    Key {
         subject: "private-subject".into(),
         workspace: "/work".into(),
         operation: "edit".into(),
         path: "/work/readme.md".into(),
-    };
+    }
+}
+
+#[tokio::test]
+async fn opt_out_during_role_resolution_prevents_dispatch_and_billing() {
+    const CASES: &[&[&str]] = &[
+        &["off"],
+        &["learner local"],
+        &["auto-learn off"],
+        &["off", "on"],
+        &["learner local", "learner llm"],
+        &["auto-learn off", "auto-learn on"],
+        &["reject"],
+    ];
+    for &changes in CASES {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("aeba");
+        let mut db = Store::open(&dir).unwrap();
+        for command in ["on", "learner llm", "auto-learn on", "learn-interval 1"] {
+            db.command(command).unwrap();
+        }
+        let key = target();
+        db.record_reply(&Evidence {
+            key: key.clone(),
+            session: "s".into(),
+            id: "request".into(),
+            approved: true,
+            epoch: db.epoch(&key).unwrap(),
+            query: Some(CapturedQuery::new(1, "Always edit readme.md".into())),
+        })
+        .unwrap();
+        // Exercise both a manually queued batch and the automatic threshold.
+        if changes.len() == 1 {
+            db.command("learn").unwrap();
+        }
+
+        let runtime = Runtime::new(tokio::runtime::Handle::current());
+        let ctx = runtime.context();
+        let resolved = Arc::new(AtomicBool::new(false));
+        let observed = resolved.clone();
+        let path = dir.clone();
+        mount_selector(&ctx, move || {
+            // Use a second connection after claim, before prepare_call.
+            let mut admin = Store::open(&path).unwrap();
+            assert!(
+                admin
+                    .command("learn-status")
+                    .unwrap()
+                    .contains("running=true")
+            );
+            for change in changes {
+                if *change == "reject" {
+                    admin.record(&key, "s", "rejection", false).unwrap();
+                } else {
+                    admin.command(change).unwrap();
+                }
+            }
+            observed.store(true, Ordering::SeqCst);
+        })
+        .await;
+        let listener = mount_runtime(&ctx).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                biased;
+                _ = listener.accept() => panic!("dispatched after {changes:?}"),
+                _ = super::super::worker::step(&ctx, &dir) => {}
+            }
+        })
+        .await
+        .expect("worker stalled");
+        assert!(resolved.load(Ordering::SeqCst), "{changes:?}");
+        let report = db.command("learn-status").unwrap();
+        let pending = if changes == ["reject"] {
+            "pending=0"
+        } else {
+            "pending=1"
+        };
+        for field in [
+            pending,
+            "running=false",
+            "calls=0",
+            "failures=0",
+            "unreported=0",
+            "last_error=none",
+        ] {
+            assert!(report.contains(field), "{changes:?}: {report}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn learning_reacquires_services_and_preserves_usage_through_real_runtime() {
+    let runtime = Runtime::new(tokio::runtime::Handle::current());
+    let ctx = runtime.context();
+    assert_eq!(
+        complete(&ctx, "sys", "data", async { true }).await,
+        Err(("model_selector", None))
+    );
+    mount_selector(&ctx, || {}).await;
+    assert_eq!(
+        complete(&ctx, "sys", "data", async { true }).await,
+        Err(("model_runtime", None))
+    );
+
+    let listener = mount_runtime(&ctx).await;
+    let key = target();
     let inferred = r#"[{"id":1,"duration":"inferred","quote":null},{"id":2,"duration":"inferred","quote":null}]"#;
     let forged = r#"[{"id":1,"duration":"inferred","action":"activate"}]"#;
     for (finish, content, error) in [
         ("stop", inferred, None),
-        ("length", inferred, Some("model_call")),
+        ("length", inferred, Some("model_length")),
         ("stop", forged, Some("invalid_response")),
     ] {
         let temp = tempfile::tempdir().unwrap();
@@ -266,22 +370,48 @@ fn incomplete_oversized_or_tool_content_is_never_used() {
         cache_control: None,
     };
     for invalid in [
-        reply(StopReason::MaxTokens, vec![part("[]")]),
         reply(StopReason::EndTurn, vec![part("[]"), tool]),
         reply(StopReason::EndTurn, vec![part(" ")]),
+    ] {
+        assert_eq!(text(invalid), Err(("model_output", Some(usage))));
+    }
+    for oversized in [
+        reply(StopReason::MaxTokens, vec![part("[]")]),
         reply(
             StopReason::EndTurn,
             vec![part(&"a".repeat(MAX_TEXT_BYTES)), part("b")],
         ),
     ] {
-        assert_eq!(text(invalid), Err(("model_output", Some(usage))));
+        assert_eq!(text(oversized), Err(("model_length", Some(usage))));
     }
     let mut over_budget = reply(StopReason::EndTurn, vec![part("[]")]);
     over_budget.usage.output_tokens = u64::from(MAX_OUTPUT_TOKENS) + 1;
     let bill = over_budget.usage;
-    assert_eq!(text(over_budget), Err(("model_output", Some(bill))));
+    assert_eq!(text(over_budget), Err(("model_length", Some(bill))));
     assert_eq!(
         text(reply(StopReason::EndTurn, vec![part("["), part("]")])),
         Ok(("[]".into(), usage))
     );
+}
+
+#[test]
+fn upstream_throttling_does_not_trigger_batch_splitting() {
+    let mut failure = CallFailure::from(ErrorCategory::ResourceExhausted);
+    assert_eq!(failure_code(&failure), "model_call");
+    failure.usage = Some(ModelUsage::default());
+    assert_eq!(failure_code(&failure), "model_call");
+    failure.usage = Some(ModelUsage {
+        output_tokens: 1,
+        ..Default::default()
+    });
+    failure.status_code = Some(429);
+    assert_eq!(failure_code(&failure), "model_call");
+    failure.status_code = None;
+    failure.retry_after = Some(Instant::now());
+    assert_eq!(failure_code(&failure), "model_call");
+    failure.retry_after = None;
+    failure.error_code = Some("rate_limit_exceeded".into());
+    assert_eq!(failure_code(&failure), "model_call");
+    failure.error_code = Some("context_window_exceeded".into());
+    assert_eq!(failure_code(&failure), "model_length");
 }

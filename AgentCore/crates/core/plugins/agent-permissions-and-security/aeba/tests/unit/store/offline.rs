@@ -27,10 +27,7 @@ fn reply(db: &mut Store, key: &Key, id: &str, query: Option<&str>) -> Result<()>
         id: id.into(),
         approved: true,
         epoch: db.epoch(key)?,
-        query: query.map(|text| CapturedQuery {
-            generation: 1,
-            text: text.to_owned(),
-        }),
+        query: query.map(|text| CapturedQuery::new(1, text.to_owned())),
     })
 }
 
@@ -320,10 +317,7 @@ fn switching_privacy_settings_invalidates_prompts_still_awaiting_approval() -> R
             id: "pending".into(),
             approved: true,
             epoch: 0,
-            query: Some(CapturedQuery {
-                generation,
-                text: "prior opt-in".into(),
-            }),
+            query: Some(CapturedQuery::new(generation, "prior opt-in".into())),
         };
         db.command(stop)?;
         assert!(Store::capture_generation(&dir).is_none());
@@ -389,5 +383,226 @@ fn progress_polling_does_not_need_the_approval_writers_lock() -> Result<()> {
     assert!(admin.command("learn-status")?.contains("pending=1"));
     assert!(admin.command("status")?.contains("learner llm"));
     tx.rollback()?;
+    Ok(())
+}
+
+#[test]
+fn rejection_fences_older_preflights_even_before_a_rule_exists() -> Result<()> {
+    for state in ["empty", "support", "candidate", "active"] {
+        let (root, mut db, key) = fixture()?;
+        let mut admin = Store::existing(&root.path().join("aeba"))?;
+        if state != "empty" {
+            reply(&mut db, &key, "first", None)?;
+            if state != "support" {
+                reply(&mut db, &key, "second", None)?;
+            }
+            db.command("learn")?;
+            let initial = db.claim()?.unwrap();
+            commit(
+                &mut db,
+                &initial,
+                if state == "support" { ONE } else { BOTH },
+            )?;
+            if state == "active" {
+                db.command("activate 1")?;
+            }
+            assert!(support(&db.db, &key)? > 0);
+        }
+        let old = db.epoch(&key)?;
+        let other = Key {
+            path: "/work/other.rs".into(),
+            ..key.clone()
+        };
+        admin.record(&key, "C", "denied", false)?;
+        assert_eq!(db.epoch(&key)?, old + 1);
+        assert_eq!(db.epoch(&other)?, 0);
+        for session in ["A", "B"] {
+            db.record_reply(&Evidence {
+                key: key.clone(),
+                session: session.into(),
+                id: "late".into(),
+                approved: true,
+                epoch: old,
+                query: Some(CapturedQuery::new(1, "stale".into())),
+            })?;
+        }
+        assert_eq!(saved_queries(&db)?, 0);
+        assert_eq!(support(&db.db, &key)?, 0);
+        assert!(db.command("learn")?.contains("暂无"), "{state}");
+        assert!(db.command("list")?.contains("暂无"));
+        reply(&mut db, &key, "new", None)?;
+        admin.record(&key, "C", "denied", false)?;
+        assert_eq!(db.epoch(&key)?, old + 1);
+        reply(&mut db, &key, "new2", None)?;
+        db.command("learn")?;
+        let fresh = db.claim()?.unwrap();
+        assert_eq!(fresh.samples.len(), 2);
+        commit(&mut db, &fresh, BOTH)?;
+        assert!(
+            db.command("review")?
+                .contains("approvals=2 hits=0 source=inferred")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn v2_queue_and_revocation_history_survive_upgrade_by_the_worker() -> Result<()> {
+    let (root, mut db, key) = fixture()?;
+    db.db.execute_batch(
+        "DROP INDEX ready_by_id;
+         ALTER TABLE evidence DROP COLUMN batch_cap;
+         DROP TABLE approval_epochs;
+         INSERT INTO rules(id,subject,workspace,operation,path,approvals,state)
+         VALUES(42,'alice','/work','edit','/work/src/main.rs',1,'revoked');
+         INSERT INTO evidence(session,request_id,subject,workspace,operation,path,approved,pending,query)
+         VALUES('s','old','alice','/work','edit','/work/src/main.rs',1,1,'src/main.rs');
+         UPDATE learner SET requested=1, calls=6;
+         PRAGMA user_version=2;",
+    )?;
+    let mut worker = Store::existing(&root.path().join("aeba"))?;
+    assert_eq!(worker.epoch(&key)?, 42);
+    let batch = worker.claim()?.unwrap();
+    assert!(worker.may_dispatch(&batch)?);
+    assert_eq!(batch.samples[0].query.as_deref(), Some("src/main.rs"));
+    assert_eq!(db.epoch(&key)?, 42);
+    db.record(&key, "s", "reject", false)?;
+    assert_eq!(worker.epoch(&key)?, 43);
+    assert!(!worker.may_dispatch(&batch)?);
+    worker.release(&batch)?;
+    assert!(db.command("learn-status")?.contains("calls=6"));
+    Ok(())
+}
+
+#[test]
+fn validating_every_entry_before_dispatch_does_not_release_another_workers_ticket() -> Result<()> {
+    let (root, mut db, key) = fixture()?;
+    let mut admin = Store::existing(&root.path().join("aeba"))?;
+    let other = Key {
+        path: "/work/other.rs".into(),
+        ..key.clone()
+    };
+    reply(&mut db, &key, "a", Some("src/main.rs"))?;
+    reply(&mut db, &other, "b", Some("other.rs"))?;
+    db.command("learn")?;
+    let batch = db.claim()?.unwrap();
+    assert!(admin.may_dispatch(&batch)?);
+    admin.record(&other, "s", "reject", false)?;
+    assert!(!db.may_dispatch(&batch)?);
+    db.release(&batch)?;
+    let next = admin.claim()?.unwrap();
+    assert_eq!(next.samples.len(), 1);
+    assert_eq!(next.rows[0].key, key);
+    db.release(&batch)?;
+    assert!(db.may_dispatch(&next)?);
+    assert!(db.command("learn-status")?.contains("calls=0"));
+    db.db
+        .execute("UPDATE learner SET lease_until=unixepoch()-1", [])?;
+    assert!(!db.may_dispatch(&next)?);
+    Ok(())
+}
+
+#[test]
+fn full_echo_budget_handles_eight_long_queries_escaping_and_utf8() -> Result<()> {
+    let (_root, mut db, key) = fixture()?;
+    let paths = (1..=8).map(|i| format!("src/{i}.rs")).collect::<Vec<_>>();
+    let mut query = format!("Always allow editing {} ", paths.join(", "));
+    query.push_str(&"x".repeat(4096 - query.len()));
+    for path in &paths {
+        let target = Key {
+            path: format!("/work/{path}"),
+            ..key.clone()
+        };
+        reply(&mut db, &target, path, Some(&query))?;
+    }
+    let other = Key {
+        workspace: "/other".into(),
+        path: "/other/short".into(),
+        ..key.clone()
+    };
+    reply(&mut db, &other, "9", None)?;
+    db.command("learn")?;
+    for i in 0..8 {
+        let batch = db.claim()?.unwrap();
+        assert_eq!(batch.samples.len(), 1);
+        assert_eq!(batch.samples[0].path, paths[i]);
+        let out = serde_json::json!([{"id":1,"duration":"ongoing","quote":query}]).to_string();
+        assert_eq!(out.len(), echo_bytes(&batch.samples[0]) + 2);
+        commit(&mut db, &batch, &out)?;
+    }
+    assert_eq!(db.command("review")?.matches("source=explicit").count(), 8);
+    let last = db.claim()?.unwrap();
+    assert_eq!(last.rows[0].key, other);
+    commit(&mut db, &last, ONE)?;
+    assert!(db.claim()?.is_none());
+    for raw in ["\"\\\n".repeat(500), "测试".repeat(400)] {
+        let (_root, mut db, key) = fixture()?;
+        for id in ["a", "b"] {
+            reply(&mut db, &key, id, Some(&raw))?;
+        }
+        db.command("learn")?;
+        for _ in 0..2 {
+            let batch = db.claim()?.unwrap();
+            assert_eq!(batch.samples.len(), 1);
+            assert_eq!(batch.samples[0].query.as_ref(), Some(&raw));
+            commit(&mut db, &batch, ONE)?;
+        }
+        assert!(db.command("review")?.contains("approvals=2"));
+    }
+    Ok(())
+}
+
+#[test]
+fn truncation_halves_batches_then_parks_only_the_singleton_until_manual_retry() -> Result<()> {
+    let (root, mut db, key) = fixture()?;
+    db.command("auto-learn on")?;
+    db.command("learn-interval 1")?;
+    for id in 0..8 {
+        reply(&mut db, &key, &id.to_string(), Some("private"))?;
+    }
+    let other = Key {
+        workspace: "/other".into(),
+        path: "/other/short".into(),
+        ..key.clone()
+    };
+    reply(&mut db, &other, "9", None)?;
+    for expected in [8, 4, 2, 1] {
+        let batch = db.claim()?.unwrap();
+        assert_eq!(batch.samples.len(), expected);
+        assert_eq!(batch.rows[0].id, 1);
+        db.finish(
+            &batch,
+            Err("model_length"),
+            Some(ModelUsage {
+                output_tokens: 4096,
+                ..Default::default()
+            }),
+        )?;
+        db = Store::existing(&root.path().join("aeba"))?;
+    }
+    let status = db.command("learn-status")?;
+    assert!(status.contains("pending=9 queued=8 running=false failures=0"));
+    assert!(status.contains("last_error=model_length") && status.contains("blocked=1"));
+    assert!(status.contains("output_tokens=16384"));
+    for expected in [1, 2, 4, 1] {
+        let batch = db.claim()?.unwrap();
+        assert_eq!(batch.samples.len(), expected);
+        assert!(batch.rows.iter().all(|r| r.id != 1));
+        if batch.rows[0].id == 9 {
+            assert_eq!(batch.rows[0].key, other);
+        }
+        commit(&mut db, &batch, "[]")?;
+    }
+    assert!(db.claim()?.is_none());
+    assert_eq!(saved_queries(&db)?, 1);
+    let status = db.command("learn-status")?;
+    assert!(status.contains("pending=1 queued=0") && status.contains("blocked=1"));
+    assert!(!status.contains("private"));
+    db.command("learn")?;
+    let retry = db.claim()?.unwrap();
+    assert_eq!(retry.rows[0].id, 1);
+    commit(&mut db, &retry, "[]")?;
+    assert!(db.command("learn-status")?.contains("blocked=0"));
+    assert_eq!(saved_queries(&db)?, 0);
     Ok(())
 }
